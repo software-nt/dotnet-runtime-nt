@@ -44,6 +44,8 @@ namespace System.Threading
                 eventFlags |= Interop.Kernel32.CREATE_EVENT_MANUAL_RESET;
             }
 
+            ThreadingAclExtensions.ThrowIfWin9xSecurityUnsupported();
+
             fixed (byte* pSecurityDescriptor = eventSecurity.GetSecurityDescriptorBinaryForm())
             {
 
@@ -135,6 +137,8 @@ namespace System.Threading
             }
 
             result = null;
+            ThreadingAclExtensions.ThrowIfWin9xSecurityUnsupported();
+
             SafeWaitHandle existingHandle;
             // SAFETY: To be audited
             unsafe

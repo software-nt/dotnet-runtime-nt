@@ -2005,6 +2005,8 @@ namespace System.DirectoryServices.ActiveDirectory
             cchCount1 = s1.Length;
             cchCount2 = s2.Length;
 
+            // Win9x's CompareStringW reports ERROR_CALL_NOT_IMPLEMENTED here,
+            // even when invariant globalization is enabled in the application.
             // SAFETY: To be audited
             unsafe
             {

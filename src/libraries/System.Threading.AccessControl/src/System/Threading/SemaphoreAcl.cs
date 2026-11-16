@@ -46,6 +46,8 @@ namespace System.Threading
                 throw new ArgumentException(SR.Argument_SemaphoreInitialMaximum);
             }
 
+            ThreadingAclExtensions.ThrowIfWin9xSecurityUnsupported();
+
             fixed (byte* pSecurityDescriptor = semaphoreSecurity.GetSecurityDescriptorBinaryForm())
             {
 
@@ -141,6 +143,8 @@ namespace System.Threading
             }
 
             result = null;
+            ThreadingAclExtensions.ThrowIfWin9xSecurityUnsupported();
+
             SafeWaitHandle handle;
             // SAFETY: To be audited
             unsafe
