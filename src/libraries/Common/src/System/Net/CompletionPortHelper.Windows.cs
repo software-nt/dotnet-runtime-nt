@@ -9,6 +9,12 @@ namespace System.Net.Sockets
     {
         internal static bool SkipCompletionPortOnSuccess(SafeHandle handle)
         {
+            // NT 4 and NT 5 can use IOCP, but lack this notification-suppression API.
+            if (!OperatingSystem.IsWindowsVersionAtLeast(6))
+            {
+                return false;
+            }
+
             // SAFETY: To be audited
             unsafe
             {

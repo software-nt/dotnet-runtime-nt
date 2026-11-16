@@ -8,8 +8,17 @@ internal static partial class Interop
 {
     internal static partial class WinMM
     {
+        internal static int mmioClose(IntPtr hMIO, int flags)
+        {
+            // SAFETY: To be audited
+            unsafe
+            {
+                return UseLegacyWave ? LegacyWave.Close(hMIO, flags) : MmioCloseWindows(hMIO, flags);
+            }
+        }
+
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        [LibraryImport(Interop.Libraries.WinMM)]
-        internal static unsafe partial int mmioClose(IntPtr hMIO, int flags);
+        [LibraryImport(Libraries.WinMM, EntryPoint = "mmioClose")]
+        private static unsafe partial int MmioCloseWindows(IntPtr hMIO, int flags);
     }
 }

@@ -532,18 +532,7 @@ namespace Microsoft.Win32
                         // SAFETY: To be audited
                         unsafe
                         {
-                            IntPtr module = Interop.Kernel32.LoadLibrary(Interop.Libraries.Wtsapi32);
-                            if (module != IntPtr.Zero)
-                            {
-                                try
-                                {
-                                    s_registeredSessionNotification = Interop.Wtsapi32.WTSRegisterSessionNotification(window, Interop.Wtsapi32.NOTIFY_FOR_THIS_SESSION);
-                                }
-                                finally
-                                {
-                                    Interop.Kernel32.FreeLibrary(module);
-                                }
-                            }
+                            s_registeredSessionNotification = SystemEventsSession.Register(window, Interop.Wtsapi32.NOTIFY_FOR_THIS_SESSION);
                         }
                     }
                     GC.KeepAlive(systemEvents);
@@ -563,7 +552,7 @@ namespace Microsoft.Win32
                     // SAFETY: To be audited
                     unsafe
                     {
-                        Interop.Wtsapi32.WTSUnRegisterSessionNotification(window);
+                        SystemEventsSession.Unregister(window);
                     }
                     s_registeredSessionNotification = false;
                 }

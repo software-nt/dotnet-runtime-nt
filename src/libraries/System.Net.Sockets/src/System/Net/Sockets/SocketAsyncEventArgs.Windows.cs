@@ -237,6 +237,8 @@ namespace System.Net.Sockets
                         {
                             try
                             {
+                                // NT 4 and NT 5 lack CancelIoEx. CancelIo cannot replace its
+                                // per-operation cancellation from arbitrary threads.
                                 bool canceled;
                                 // SAFETY: To be audited
                                 unsafe

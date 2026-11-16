@@ -89,8 +89,15 @@ internal static partial class Interop
 
         internal sealed class SafeCloseIcmpHandle : SafeHandleZeroOrMinusOneIsInvalid
         {
+            private readonly nint _legacyClose;
+
             public SafeCloseIcmpHandle() : base(true)
             {
+            }
+
+            internal SafeCloseIcmpHandle(nint close) : this()
+            {
+                _legacyClose = close;
             }
 
             protected override bool ReleaseHandle()
@@ -98,7 +105,9 @@ internal static partial class Interop
                 // SAFETY: To be audited
                 unsafe
                 {
-                    return Interop.IpHlpApi.IcmpCloseHandle(handle);
+                    return _legacyClose != 0
+                        ? ((delegate* unmanaged[Stdcall]<nint, int>)_legacyClose)(handle) != 0
+                        : Interop.IpHlpApi.IcmpCloseHandle(handle);
                 }
             }
         }

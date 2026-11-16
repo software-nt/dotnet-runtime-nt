@@ -133,6 +133,8 @@ namespace System.Net.Sockets
         private bool TryUnblockSocket(bool _ /*abortive*/)
         {
             // Try to cancel all pending IO.
+            // NT 4/5 lack CancelIoEx, so cross-thread disposal cannot
+            // use this path to abort a blocking socket call on those systems.
             // SAFETY: To be audited
             unsafe
             {
