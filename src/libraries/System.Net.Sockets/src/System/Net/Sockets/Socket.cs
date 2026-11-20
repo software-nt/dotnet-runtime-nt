@@ -3227,6 +3227,7 @@ namespace System.Net.Sockets
             }
             catch (Exception)
             {
+                // Release files opened during preparation and clear the in-use flag.
                 e.CompleteSendPacketsOperation();
                 throw;
             }

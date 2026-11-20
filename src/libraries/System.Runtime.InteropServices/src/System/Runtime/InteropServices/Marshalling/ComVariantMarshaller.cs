@@ -366,7 +366,18 @@ namespace System.Runtime.InteropServices.Marshalling
             /// <summary>
             /// Free all resources owned by the marshaller.
             /// </summary>
-            public void Free() => _unmanaged.Dispose();
+            public void Free()
+            {
+                // BYREF storage and its contents belong to the caller.
+                if (_unmanaged.VarType.HasFlag(VarEnum.VT_BYREF))
+                {
+                    _unmanaged = default;
+                }
+                else
+                {
+                    _unmanaged.Dispose();
+                }
+            }
         }
     }
 }
