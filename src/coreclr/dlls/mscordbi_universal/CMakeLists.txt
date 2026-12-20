@@ -1,3 +1,8 @@
+# Diagnostic DLLs remain host tools; their MSVC export files require link.exe.
+if(CLR_LEGACY_WINDOWS_HOST_LINKER)
+    set(CMAKE_LINKER "${CLR_LEGACY_WINDOWS_HOST_LINKER}")
+endif()
+
 
 # mscordbi_universal is a parallel build of the DBI that owns its own PAL instead
 # of sharing the DAC's PAL.

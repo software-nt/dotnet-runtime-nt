@@ -520,6 +520,15 @@ public:
     {
         WRAPPER_NO_CONTRACT;
 
+#ifdef TARGET_WINDOWS_NT5
+        // NT 5.0 has only the normal OS guard page, not SetThreadStackGuarantee.
+        // Use the existing stack-limit calculation for that case.
+        if (GetProcAddress(GetModuleHandleW(W("kernel32.dll")), "SetThreadStackGuarantee") == NULL)
+        {
+            return FALSE;
+        }
+#endif // TARGET_WINDOWS_NT5
+
         if(STSGuarantee_Force == fScope)
             return TRUE;
 

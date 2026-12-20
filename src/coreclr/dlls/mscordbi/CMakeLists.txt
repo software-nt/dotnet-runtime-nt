@@ -1,3 +1,8 @@
+# Diagnostic DLLs remain host tools; their MSVC export files require link.exe.
+if(CLR_LEGACY_WINDOWS_HOST_LINKER)
+    set(CMAKE_LINKER "${CLR_LEGACY_WINDOWS_HOST_LINKER}")
+endif()
+
 
 # Set the RPATH of mscordbi so that it can find dependencies without needing to set LD_LIBRARY_PATH
 # For more information: http://www.cmake.org/Wiki/CMake_RPATH_handling.

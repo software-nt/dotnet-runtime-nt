@@ -34,6 +34,7 @@ set(GENERATED_EVENTING_DIR ${CMAKE_CURRENT_BINARY_DIR}/Eventing)
 set(PAL_REDEFINES_FILE ${CMAKE_CURRENT_SOURCE_DIR}/dlls/mscordac/palredefines.S)
 
 include(clreventdata.cmake)
+include(legacywindows.cmake)
 
 # Avoid logging when skipping up-to-date copies
 set(CMAKE_INSTALL_MESSAGE LAZY)
@@ -91,7 +92,14 @@ include(components.cmake)
 #---------------------------
 if(NOT CLR_CROSS_COMPONENTS_BUILD AND NOT CLR_CMAKE_TARGET_APPLE_MOBILE AND NOT CLR_CMAKE_TARGET_ARCH_WASMARCH)
   set(CLR_SINGLE_FILE_HOST_ONLY 1)
+  # The host tools retain MSVC's data-export handling; only corerun is qualified for NT 5.0.
+  if(CLR_LEGACY_WINDOWS_HOST_LINKER)
+    set(CMAKE_LINKER "${CLR_LEGACY_WINDOWS_HOST_LINKER}")
+  endif()
   add_subdirectory(${CLR_SRC_NATIVE_DIR}/corehost/apphost/static Corehost.Static)
+  if(CLR_LEGACY_WINDOWS_HOST_LINKER)
+    set(CMAKE_LINKER "${CLR_CMAKE_LEGACY_WINDOWS_LINKER}")
+  endif()
   add_dependencies(runtime singlefilehost)
 endif()
 
@@ -375,3 +383,10 @@ if(NOT CLR_CMAKE_HOST_MACCATALYST AND NOT CLR_CMAKE_HOST_IOS AND NOT CLR_CMAKE_H
   add_subdirectory(tools)
   add_subdirectory(hosts)
 endif(NOT CLR_CMAKE_HOST_MACCATALYST AND NOT CLR_CMAKE_HOST_IOS AND NOT CLR_CMAKE_HOST_TVOS)
+
+# Apply the opt-in profile only to native runtime entry points.
+foreach(_legacy_target coreclr clrjit corerun winnt5_ucrt winnt6_ucrt singlefilehost)
+  if(TARGET ${_legacy_target})
+    target_legacy_windows(${_legacy_target})
+  endif()
+endforeach()

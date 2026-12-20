@@ -229,7 +229,21 @@ UnwindInfoTable::~UnwindInfoTable()
 void UnwindInfoTable::Register()
 {
     // Caller holds m_publishLock.
+#ifdef TARGET_WINDOWS_NT6
+    static const auto addTable = reinterpret_cast<decltype(&RtlAddGrowableFunctionTable)>(
+        GetProcAddress(GetModuleHandleW(W("ntdll.dll")), "RtlAddGrowableFunctionTable"));
+    if (addTable == nullptr)
+    {
+        // Windows 7 unwinds JIT code through the existing per-heap callback
+        // installed by InstallEEFunctionTable. Growable tables additionally
+        // publish unwind information for kernel ETW stack walks on Windows 8+.
+        m_registrationFailed = true;
+        return;
+    }
+    NTSTATUS ret = addTable(&hHandle, pTable, cTableCurCount, cTableMaxCount, iRangeStart, iRangeEnd);
+#else
     NTSTATUS ret = RtlAddGrowableFunctionTable(&hHandle, pTable, cTableCurCount, cTableMaxCount, iRangeStart, iRangeEnd);
+#endif // TARGET_WINDOWS_NT6
     if (ret != STATUS_SUCCESS)
     {
         _ASSERTE(!"Failed to publish UnwindInfo (ignorable)");
@@ -251,7 +265,15 @@ void UnwindInfoTable::UnRegister()
     if (handle != 0)
     {
         STRESS_LOG3(LF_JIT, LL_INFO100, "UnwindInfoTable::UnRegister Handle: %p [%p, %p]\n", handle, iRangeStart, iRangeEnd);
+#ifdef TARGET_WINDOWS_NT6
+        // A handle is published only when the native growable-table API exists.
+        static const auto deleteTable = reinterpret_cast<decltype(&RtlDeleteGrowableFunctionTable)>(
+            GetProcAddress(GetModuleHandleW(W("ntdll.dll")), "RtlDeleteGrowableFunctionTable"));
+        _ASSERTE(deleteTable != nullptr);
+        deleteTable(handle);
+#else
         RtlDeleteGrowableFunctionTable(handle);
+#endif // TARGET_WINDOWS_NT6
     }
 }
 
@@ -352,7 +374,14 @@ LONG UnwindInfoTable::FlushPendingEntriesUnderGate()
 
         if (hHandle != NULL)
         {
+#ifdef TARGET_WINDOWS_NT6
+            static const auto growTable = reinterpret_cast<decltype(&RtlGrowFunctionTable)>(
+                GetProcAddress(GetModuleHandleW(W("ntdll.dll")), "RtlGrowFunctionTable"));
+            _ASSERTE(growTable != nullptr);
+            growTable(hHandle, cTableCurCount);
+#else
             RtlGrowFunctionTable(hHandle, cTableCurCount);
+#endif // TARGET_WINDOWS_NT6
         }
         else
         {

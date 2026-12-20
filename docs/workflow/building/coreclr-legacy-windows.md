@@ -1,0 +1,222 @@
+# Experimental CoreCLR on legacy Windows
+
+The opt-in CoreCLR profiles run x86 managed IL on Windows 2000 SP4 (`win_nt5`)
+and x86 or x64 managed IL on Windows 7 or later (`win_nt6`). They are separate
+extensions to the Native AOT profiles. The current `main` checkout builds
+.NET 12. Windows 11 is also tested with both profiles. The NT5 CoreCLR profile
+remains x86-only; these changes do not add NT4 or 9x CoreCLR support.
+
+This is a runtime foundation, not a complete SDK distribution. The supported
+entry point is the source-built `corerun.exe`, with the matching runtime and
+framework assemblies beside it. `dotnet.exe`, hostfxr, hostpolicy, MSBuild and
+SDK installation/packaging have not been ported by these changes.
+
+## NT5 build
+
+Build on a supported Windows host with the normal runtime prerequisites,
+an i686 MinGW GCC compiler, and LLD's PE linker. GCC compiles the compatibility
+C object; MSVC builds CoreCLR and the JIT. The profile uses LLD because MSVC's
+linker cannot emit the required NT 5.0 subsystem minimum. Diagnostic helper
+DLLs retain the MSVC linker and are not qualified for legacy deployment.
+
+For a complete Release build, put `i686-w64-mingw32-gcc.exe` and `lld-link.exe`
+on `PATH` and pass the profile through the normal build driver:
+
+```powershell
+.\build.cmd -subset clr+libs+host -arch x86 -rc Release -lc Release /m:6 /nr:false /p:NoPgoOptimize=true /p:NativeOptimizationDataSupported=false /p:CMakeArgs=-DCLR_CMAKE_LEGACY_WINDOWS=win_nt5
+```
+
+The profile disables MSVC link-time code generation, which LLD cannot consume,
+and keeps the CRT linked statically. The usual Release UCRT dependency cannot be
+installed on Windows 2000. Host/debugging helper outputs from the full build are
+build artifacts, not a qualified legacy SDK.
+
+For a Checked runtime, the following two-step path was also tested. First
+produce the usual x86 build, including the managed framework:
+
+```powershell
+.\build.cmd -subset clr+libs+host -arch x86 -rc Checked -lc Release /m:6 /nr:false /p:NoPgoOptimize=true /p:NativeOptimizationDataSupported=false
+```
+
+In an x86 MSVC developer environment, configure the existing native object
+directory and build the three runtime entry points. Set the compiler/linker
+variables to the actual tool paths installed on the build host:
+
+```powershell
+$obj = 'artifacts/obj/coreclr/windows.x86.Checked'
+cmake -S src/coreclr -B $obj -DCLR_CMAKE_LEGACY_WINDOWS=win_nt5 "-DCLR_CMAKE_LEGACY_WINDOWS_GCC=$gcc" "-DCLR_CMAKE_LEGACY_WINDOWS_LINKER=$lldLink"
+cmake --build $obj --target coreclr clrjit corerun --parallel 6
+```
+
+The option is cached. Configure with `-DCLR_CMAKE_LEGACY_WINDOWS=` and rebuild
+when returning that object directory to a normal Windows build. Separate
+checkouts/object directories avoid mixing deployment artifacts.
+
+Stage the framework DLLs from `artifacts/bin/runtime/net12.0-windows-Release-x86`
+and the matching `System.Private.CoreLib.dll`. For Release, take the five native
+files below and CoreLib from `artifacts/bin/coreclr/windows.x86.Release`.
+For the two-step Checked build, take CoreLib from
+`artifacts/bin/coreclr/windows.x86.Checked` and replace the native binaries with
+these outputs from its object directory:
+
+- `hosts/corerun/corerun.exe`
+- `dlls/mscoree/coreclr/coreclr.dll`
+- `jit/clrjit.dll`
+- `winnt5_bcrypt.dll`
+- `winnt5_ucrt.dll`
+
+Keep application DLLs and their dependencies in the same staging directory, then
+run from there:
+
+```powershell
+.\corerun.exe -p System.Globalization.Invariant=true -p System.Runtime.UseLegacyWindowsClock=true -p System.Diagnostics.Tracing.EventSource.IsSupported=false app.dll
+```
+
+The initial qualification disables the diagnostic IPC server with
+`DOTNET_EnableDiagnostics=0`. Invariant globalization and the legacy clock switch
+are required for this baseline. EventSource may be disabled to avoid its handled
+ETW registration errors on Windows 2000. This does not supply ETW support.
+
+## Runtime adaptations
+
+The profile binds native compatibility functions and also resolves a scoped set
+of managed P/Invokes through those functions. Application DLLs with similarly
+named exports are not substituted. Known missing library contracts have explicit
+fallbacks; unknown DLLs and entry points retain normal failure behavior.
+
+`corerun` imports both CoreCLR and the JIT at process startup. Their native static
+TLS cannot be initialized by ordinary `LoadLibrary` on pre-Vista Windows.
+Embedding hosts need the same startup-loading arrangement; arbitrary dynamic
+hosting is not supported. See Microsoft's
+[static TLS restrictions](https://learn.microsoft.com/en-us/cpp/parallel/thread-local-storage-tls).
+
+Windows 2000 has no vectored exception handlers. The x86 CLR frame handler invokes
+the managed-fault dispatch path instead. Native unhandled-exception filters are
+not used as a replacement for first-chance dispatch. The context capture includes
+x86 integer, control, segment and floating-point/SSE state. Stack handling uses
+the existing path without `SetThreadStackGuarantee` when that API is absent.
+
+Windows 2000 uses a TLS/DLL thread-detach fallback where native FLS is absent.
+Foreign-thread callback tests pass with concurrent GC and DLL loading. This
+fallback still runs under loader lock, unlike modern FLS. Those tests are not a
+proof against every loader/GC interaction; mixed-mode DLLs, fibers and embedding
+hosts need further qualification.
+
+Assembly stream loading uses the old executable-mapping semantics only on NT 5.0
+x86. Newer Windows keeps its explicit execute flags. The newer file-mapping flags
+were introduced after Windows 2000; see Microsoft's
+[memory protection constants](https://learn.microsoft.com/en-us/windows/win32/memory/memory-protection-constants).
+
+The synchronization fallbacks favor functional behavior over performance.
+Processor topology falls back to one group/node. The runtime still requires its
+normal x86 instruction baseline, including SSE2; the profile does not add support
+for early x86 CPUs. Compatibility code also uses `cmpxchg8b` and `fxsave`.
+
+## Facades and limits
+
+`winnt5_bcrypt.dll` supplies only `BCryptGenRandom` with the system-preferred RNG
+flag, backed by the existing Windows CryptoAPI provider. This is enough for
+`Random.Shared` and random-byte requests. It does not implement CNG hashing,
+encryption, certificates or TLS. Roslyn's command-line source reader currently
+fails because `BCryptOpenAlgorithmProvider` is unavailable; that is a separate
+SDK prerequisite, not a successful compiler qualification.
+
+`winnt5_ucrt.dll` supplies the seven allocation exports used by `NativeMemory`
+and the portable thread pool, using the statically linked CRT. It is not a full
+Universal CRT replacement. Allocation and freeing must use the matching facade.
+Neither facade requires OS installation or a compatibility extension.
+
+The qualification covers JIT and Reflection.Emit, managed and foreign threads,
+GC/finalizers, exceptions, collectible assembly loading, selected common APIs and
+Fisl. It does not establish full BCL conformance. Native diagnostic/debugger tools,
+standalone GC DLLs, instruction-level GC stress requiring CoreDisTools, and the
+full SDK remain outside the current qualification. Existing Native AOT profiles
+keep their normal build path and their own documented support scope.
+
+The opt-in CoreCLR profile has been exercised in Checked and Release on both
+Windows 2000 SP4 x86 and Windows 11: nine focused runtime groups, 36 selected
+API smoke groups, Fisl CLI/console REPL, and three selected groups under
+allocation/transition GC stress. Qualification receipts, build/source identities
+and diagnostic failures are retained in the research folder; this is not a claim
+that every .NET API works on Windows 2000.
+
+## NT6: Windows 7 and later
+
+Select `-DCLR_CMAKE_LEGACY_WINDOWS=win_nt6` for a Windows 7 baseline. Both x86
+and x64 are supported. Windows 7 is the priority; this profile deliberately sets
+the PE minimum to NT 6.1 and does not target Vista. The NT5 profile remains the
+alternative for systems older than Windows 7.
+
+Use MSVC and an architecture-matching MinGW GCC compiler on the build host.
+The compatibility object is compiled with GCC, while the normal MSVC linker and
+optimization path are retained. NT6 does not require LLD or the NT5 profile's
+forced disabling of link-time code generation. For example, with
+`x86_64-w64-mingw32-gcc.exe` on `PATH`:
+
+```powershell
+.\build.cmd -subset clr+libs+host -arch x64 -rc Release -lc Release /m:6 /nr:false /p:NoPgoOptimize=true /p:NativeOptimizationDataSupported=false /p:CMakeArgs=-DCLR_CMAKE_LEGACY_WINDOWS=win_nt6
+```
+
+For x86, use `-arch x86` and `i686-w64-mingw32-gcc.exe`. The CMake cache option
+`CLR_CMAKE_LEGACY_WINDOWS_GCC` can select an explicit compiler path. Use separate
+object directories for different architectures and keep each staged runtime's
+architecture, configuration, CoreLib and framework assemblies together.
+
+Stage the matching framework assemblies and CoreLib as described above, with
+these four native files from the corresponding CoreCLR object directory:
+
+- `hosts/corerun/corerun.exe`
+- `dlls/mscoree/coreclr/coreclr.dll`
+- `jit/clrjit.dll`
+- `winnt6_ucrt.dll`
+
+The NT6 profile uses Windows 7's native FLS, vectored exception handling,
+context capture, synchronization, thread pool, processor topology and ETW
+registration/writes. CoreCLR and the JIT load normally; pre-Vista startup import
+and TLS workarounds are not enabled. The shared AOT NT6 adapter supplies console
+translation and optional post-Windows-7 APIs, including condition-variable-based
+address waits. Newer Windows forwards address waits to its native implementation.
+Application exports and unknown native libraries/entry points retain normal
+resolution behavior.
+
+On x64, the growable unwind-table APIs are resolved dynamically. Windows 7
+retains the per-heap function-table callbacks that CoreCLR already registers;
+Windows 8 and later retain native growable-table publication. OS unwind lookup
+and exception handling through JIT code are tested. Windows 7 kernel ETW stack
+sampling of JIT code is not supplied by the callback fallback.
+
+The CRT remains static. `winnt6_ucrt.dll` reuses the NT5 allocation wrappers for
+the seven managed allocation exports when a system UCRT is absent; it is not a
+general UCRT implementation. Availability of the DLL-search security update does
+not imply availability of the UCRT, so those checks are independent. Windows 7
+provides native BCrypt; the NT5 RNG facade is not deployed with this profile.
+
+Run with invariant globalization, without the NT5 clock or EventSource switches:
+
+```powershell
+.\corerun.exe -p System.Globalization.Invariant=true app.dll
+```
+
+Qualification disables diagnostic IPC with `DOTNET_EnableDiagnostics=0`.
+Native ETW entry points and managed EventSource are tested independently; this
+does not qualify the native debugger/profiler tools or diagnostic IPC server.
+
+The explicit `System.Threading.ThreadPool.UseWindowsThreadPool=true` setting
+passes in Release on Windows 7, but x64 Checked hit an intermittent ReadyToRun
+fixup assertion there (`ceeload.cpp`, `*fixupCell != 0`). That combination remains
+unqualified. The default portable thread pool passes in both configurations;
+leave this optional setting at its default for Windows 7 x64 Checked. No
+assertion or ReadyToRun validation is suppressed by the profile.
+The full SDK, hostfxr/hostpolicy and SDK installation remain outside this port.
+
+An optional Roslyn compilation probe still fails on Windows 7 during source
+checksumming (CS1504 / `0xc100000d`). The current framework hashing provider
+requests `BCRYPT_HASH_REUSABLE_FLAG`, which Windows 7 does not support. A native
+probe confirms ordinary hash-handle creation succeeds while the reusable flag
+is rejected. This remains a framework/SDK prerequisite; native BCrypt presence
+does not establish compatibility of every managed cryptography API.
+
+The available Windows 7 guest is SP1 x64, supporting both native x64 and x86
+WOW64 testing. Windows 7 RTM and Vista are not qualified by those results.
+The adapters retain optional XState and DLL-search fallbacks for installations
+without the corresponding Windows 7 updates.

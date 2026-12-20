@@ -1,3 +1,8 @@
+# Diagnostic DLLs remain host tools; their MSVC export files require link.exe.
+if(CLR_LEGACY_WINDOWS_HOST_LINKER)
+    set(CMAKE_LINKER "${CLR_LEGACY_WINDOWS_HOST_LINKER}")
+endif()
+
 add_definitions(-DFEATURE_NO_HOST)
 
 set(CLR_DAC_SOURCES)

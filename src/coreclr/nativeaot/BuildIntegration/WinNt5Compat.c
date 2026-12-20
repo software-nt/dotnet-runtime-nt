@@ -242,6 +242,7 @@ THUNK(BOOL, FlsSetValue, 8, (DWORD index, void *data))
     return native != NULL ? native(index, data) : TlsSetValue(index, data);
 }
 
+#ifndef WINNT5_CORECLR
 /* Windows 2000 only offers a process exception filter, which runs later
    in dispatch than a vectored exception handler. */
 THUNK(void *, AddVectoredExceptionHandler, 8, (ULONG first, LPTOP_LEVEL_EXCEPTION_FILTER handler))
@@ -249,7 +250,9 @@ THUNK(void *, AddVectoredExceptionHandler, 8, (ULONG first, LPTOP_LEVEL_EXCEPTIO
     SetUnhandledExceptionFilter(handler);
     return (void *)handler;
 }
+#endif // !WINNT5_CORECLR
 
+#ifndef WINNT5_FULL_CAPTURE_CONTEXT
 THUNK(void, RtlCaptureContext, 4, (CONTEXT *context))
 {
     /* The Native AOT x86 caller uses only CS and SS. */
@@ -259,12 +262,13 @@ THUNK(void, RtlCaptureContext, 4, (CONTEXT *context))
     context->SegCs = cs;
     context->SegSs = ss;
 }
+#endif // !WINNT5_FULL_CAPTURE_CONTEXT
 #endif
 
 #if defined(_WIN64)
 #define WINNT5_REQUIRE_NATIVE_DLL_SEARCH
 #include "WinLegacySystemCompat.inc"
-#else
+#elif !defined(WINNT5_CORECLR)
 THUNK(BOOL, CopyContext, 12, (CONTEXT *to, DWORD flags, CONTEXT *from))
 {
     *to = *from;
@@ -309,6 +313,13 @@ THUNK(HANDLE, CreateMemoryResourceNotification, 4, (int type))
 
 THUNK(BOOL, GetModuleHandleExW, 12, (DWORD flags, const WCHAR *name, HMODULE *module))
 {
+#ifdef WINNT5_CORECLR
+    typedef BOOL (WINAPI *native_fn)(DWORD, const WCHAR *, HMODULE *);
+    native_fn native = (native_fn)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetModuleHandleExW");
+    if (native != NULL) {
+        return native(flags, name, module);
+    }
+#endif // WINNT5_CORECLR
     *module = NULL;
     if (!(flags & GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT)) {
         SetLastError(ERROR_NOT_SUPPORTED);

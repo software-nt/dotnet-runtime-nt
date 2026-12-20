@@ -3860,6 +3860,10 @@ void PInvokeMethodDesc::InterlockedSetPInvokeFlags(WORD wFlags)
 
 
 #ifdef TARGET_WINDOWS
+#if defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_NT6)
+extern "C" FARPROC WINAPI CoreCLRLegacyGetProcAddress(HMODULE module, const char *name);
+#endif // TARGET_WINDOWS_NT5 || TARGET_WINDOWS_NT6
+
 FARPROC PInvokeMethodDesc::FindEntryPointWithMangling(NATIVE_LIBRARY_HANDLE hMod, PTR_CUTF8 entryPointName)
 {
     CONTRACTL
@@ -3870,7 +3874,11 @@ FARPROC PInvokeMethodDesc::FindEntryPointWithMangling(NATIVE_LIBRARY_HANDLE hMod
     }
     CONTRACTL_END;
 
+#if defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_NT6)
+    FARPROC pFunc = CoreCLRLegacyGetProcAddress(hMod, entryPointName);
+#else
     FARPROC pFunc = GetProcAddress(hMod, entryPointName);
+#endif // TARGET_WINDOWS_NT5 || TARGET_WINDOWS_NT6
 
 #if defined(TARGET_X86)
 
