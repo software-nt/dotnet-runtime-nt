@@ -520,14 +520,14 @@ public:
     {
         WRAPPER_NO_CONTRACT;
 
-#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_95)
         // NT 5.0 has only the normal OS guard page, not SetThreadStackGuarantee.
         // Use the existing stack-limit calculation for that case.
         if (GetProcAddress(GetModuleHandleW(W("kernel32.dll")), "SetThreadStackGuarantee") == NULL)
         {
             return FALSE;
         }
-#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_95
 
         if(STSGuarantee_Force == fScope)
             return TRUE;
@@ -2152,6 +2152,14 @@ public:
     // current state (EE has not called CoInitializeEx).
     // Keep in sync with System.Threading.ApartmentState
     enum ApartmentState { AS_InSTA, AS_InMTA, AS_Unknown };
+#ifdef TARGET_WINDOWS_95
+    static bool SupportsMta()
+    {
+        // Stock Win95 predates DCOM/MTA. Query the actual OLE32 export, not
+        // our STA-only CoInitializeEx adapter. Modern hosts retain MTA.
+        return GetProcAddress(GetModuleHandleW(W("ole32.dll")), "CoInitializeEx") != NULL;
+    }
+#endif
 
     ApartmentState GetApartment();
     ApartmentState GetApartmentFromOS();

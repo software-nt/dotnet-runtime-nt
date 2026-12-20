@@ -49,6 +49,18 @@ bool CLREventBase::CreateFromOSHandle(void* osHandle)
         DUPLICATE_SAME_ACCESS) != FALSE;
 }
 
+#ifdef TARGET_WINDOWS_95
+bool CLREventBase::CreateFromOSHandle(void* osHandle, bool inheritHandle)
+{
+    if (IsValid())
+    {
+        return false;
+    }
+    return DuplicateHandle(GetCurrentProcess(), osHandle, GetCurrentProcess(),
+        &m_handle, 0, inheritHandle, DUPLICATE_SAME_ACCESS) != FALSE;
+}
+#endif
+
 void CLREventBase::CloseEvent() noexcept
 {
     if (IsValid())

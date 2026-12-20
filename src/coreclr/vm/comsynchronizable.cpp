@@ -450,6 +450,13 @@ extern "C" INT32 QCALLTYPE ThreadNative_SetApartmentState(QCall::ObjectHandleOnS
     INT32 retVal = 0;
 
     BEGIN_QCALL;
+#ifdef TARGET_WINDOWS_95
+    if (iState == Thread::AS_InMTA && !Thread::SupportsMta())
+    {
+        COMPlusThrow(kPlatformNotSupportedException, IDS_EE_THREAD_APARTMENT_NOT_SUPPORTED, W("MTA"));
+    }
+#endif
+
 
     Thread* thread = NULL;
     {

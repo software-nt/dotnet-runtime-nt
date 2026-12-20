@@ -17,6 +17,11 @@ public:
     bool CreateManualEventNoThrow(bool initialState);
 #ifdef HOST_WINDOWS
     bool CreateFromOSHandle(void* osHandle);
+#ifdef TARGET_WINDOWS_95
+    // Win9x cannot query handle inheritance. A caller that created the handle
+    // can supply its known flag without guessing about arbitrary handles.
+    bool CreateFromOSHandle(void* osHandle, bool inheritHandle);
+#endif
 #endif
 
     void CloseEvent() noexcept;

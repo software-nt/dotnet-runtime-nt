@@ -1148,6 +1148,13 @@ void SystemDomain::SetThreadAptState (Thread::ApartmentState state)
 {
     STANDARD_VM_CONTRACT;
 
+#ifdef TARGET_WINDOWS_95
+    if (state == Thread::AS_Unknown && !Thread::SupportsMta())
+    {
+        // Default console entry points do not need a COM apartment.
+        return;
+    }
+#endif
     Thread* pThread = GetThread();
     if(state == Thread::AS_InSTA)
     {

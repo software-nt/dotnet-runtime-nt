@@ -365,6 +365,18 @@ HRESULT ExecutableAllocator::StaticInitialize(FatalErrorHandler fatalErrorHandle
 
     g_fatalErrorHandler = fatalErrorHandler;
     g_isWXorXEnabled = Configuration::GetKnobBooleanValue(W("System.Runtime.EnableWriteXorExecute"), CLRConfig::EXTERNAL_EnableWriteXorExecute);
+#ifdef TARGET_WINDOWS_95
+    // The dual-mapping allocator's code-page commit fails on stock Win95.
+    // Use its existing single-mapping implementation on Win9x; modern hosts
+    // retain the configured W^X behavior even with this compatibility build.
+    #pragma warning(push)
+    #pragma warning(disable:4996)
+    if ((GetVersion() & 0x80000000u) != 0)
+    {
+        g_isWXorXEnabled = false;
+    }
+    #pragma warning(pop)
+#endif
     g_instance = new (nothrow) ExecutableAllocator();
     if (g_instance == NULL)
     {

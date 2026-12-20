@@ -6437,15 +6437,15 @@ LONG WINAPI CLRVectoredExceptionHandlerShim(PEXCEPTION_POINTERS pExceptionInfo)
 // Contains the handle to the registered VEH
 static PVOID g_hVectoredExceptionHandler = NULL;
 
-#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_95)
 bool g_legacyWindowsExceptionDispatch = false;
-#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_95
 
 void CLRAddVectoredHandlers(void)
 {
 #ifndef TARGET_UNIX
 
-#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_95)
     // NT4/NT5.0 have no VEH. The x86 frame handler performs the managed fault dispatch.
     // Do not substitute a last-chance unhandled exception filter here.
     if (GetProcAddress(GetModuleHandleW(W("kernel32.dll")), "AddVectoredExceptionHandler") == NULL)
@@ -6453,7 +6453,7 @@ void CLRAddVectoredHandlers(void)
         g_legacyWindowsExceptionDispatch = true;
         return;
     }
-#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_95
 
     // We now install a vectored exception handler on all supporting Windows architectures.
     g_hVectoredExceptionHandler = AddVectoredExceptionHandler(TRUE, (PVECTORED_EXCEPTION_HANDLER)CLRVectoredExceptionHandlerShim);

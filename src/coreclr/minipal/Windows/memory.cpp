@@ -10,8 +10,20 @@
 
 VMToOSInterface::MemoryMapHandle VMToOSInterface::OpenFile(const char16_t* path, bool executable)
 {
+    DWORD access = executable ? (GENERIC_READ | GENERIC_EXECUTE) : GENERIC_READ;
+#ifdef TARGET_WINDOWS_95
+    // Win9x rejects GENERIC_EXECUTE in CreateFile. Its mappings are implicitly
+    // executable, so mapped assemblies need the supported read access only.
+    #pragma warning(push)
+    #pragma warning(disable:4996)
+    if ((GetVersion() & 0x80000000u) != 0)
+    {
+        access &= ~GENERIC_EXECUTE;
+    }
+    #pragma warning(pop)
+#endif
     return CreateFileW(reinterpret_cast<LPCWSTR>(path),
-        executable ? (GENERIC_READ | GENERIC_EXECUTE) : GENERIC_READ,
+        access,
         FILE_SHARE_READ | FILE_SHARE_DELETE,
         nullptr,
         OPEN_EXISTING,

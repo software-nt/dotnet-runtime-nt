@@ -19,9 +19,9 @@ extern bool g_hostpolicy_embedded;
 // remove when we get an updated SDK
 #define LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR 0x00000100
 
-#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_NT6)
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_NT6) || defined(TARGET_WINDOWS_95)
 extern "C" HMODULE WINAPI CoreCLRLegacyLoadLibrary(const WCHAR *name);
-#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_NT6
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_NT6 || TARGET_WINDOWS_95
 
 #ifdef TARGET_UNIX
 #define PLATFORM_SHARED_LIB_SUFFIX_W PAL_SHLIB_SUFFIX_W
@@ -688,12 +688,12 @@ namespace
             }
         }
 
-#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_NT6)
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_NT6) || defined(TARGET_WINDOWS_95)
         if (hmod == NULL)
         {
             hmod = CoreCLRLegacyLoadLibrary(wszLibName);
         }
-#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_NT6
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_NT6 || TARGET_WINDOWS_95
         return hmod;
     }
 

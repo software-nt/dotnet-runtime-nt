@@ -17,6 +17,9 @@ __asm__(".def @feat.00; .scl 3; .type 0; .endef\n.set @feat.00, 1");
 typedef struct {
     volatile BYTE xmm[8][16];
     DWORD mxcsr;
+#ifdef WIN9X_CORECLR
+    volatile BOOL holding_softfloat_lock;
+#endif
 } win95_xmm_state;
 
 static win95_xmm_state main_xmm = { .mxcsr = 0x1f80 };
@@ -347,6 +350,9 @@ static void scalar_softfloat(CONTEXT *context, win95_xmm_state *state, unsigned 
     while (InterlockedExchange(&softfloat_busy, 1)) {
         Sleep(0);
     }
+#ifdef WIN9X_CORECLR
+    state->holding_softfloat_lock = TRUE;
+#endif
     softfloat_roundingMode = rounding[(state->mxcsr >> 13) & 3];
     softfloat_exceptionFlags = 0;
     DWORD flags = 0;
@@ -435,6 +441,9 @@ static void scalar_softfloat(CONTEXT *context, win95_xmm_state *state, unsigned 
     }
 
     state->mxcsr |= flags | exception_bits(softfloat_exceptionFlags);
+#ifdef WIN9X_CORECLR
+    state->holding_softfloat_lock = FALSE;
+#endif
     InterlockedExchange(&softfloat_busy, 0);
     SetLastError(last_error);
 }
@@ -447,6 +456,9 @@ static void compare_mask(win95_xmm_state *state, volatile BYTE *reg, const volat
     while (InterlockedExchange(&softfloat_busy, 1)) {
         Sleep(0);
     }
+#ifdef WIN9X_CORECLR
+    state->holding_softfloat_lock = TRUE;
+#endif
     softfloat_exceptionFlags = 0;
 
     unsigned width = single ? 4 : 8;
@@ -481,6 +493,9 @@ static void compare_mask(win95_xmm_state *state, volatile BYTE *reg, const volat
     if (!unordered && (denormal_bits(a, single) || denormal_bits(b, single))) {
         state->mxcsr |= 0x02;
     }
+#ifdef WIN9X_CORECLR
+    state->holding_softfloat_lock = FALSE;
+#endif
     InterlockedExchange(&softfloat_busy, 0);
     SetLastError(last_error);
 }
@@ -524,6 +539,9 @@ static void round_or_sqrt(win95_xmm_state *state, volatile BYTE *reg,
     while (InterlockedExchange(&softfloat_busy, 1)) {
         Sleep(0);
     }
+#ifdef WIN9X_CORECLR
+    state->holding_softfloat_lock = TRUE;
+#endif
     unsigned mode = square_root || (control & 4) ? (state->mxcsr >> 13) & 3 : control & 3;
     softfloat_roundingMode = rounding[mode];
     softfloat_exceptionFlags = 0;
@@ -543,6 +561,9 @@ static void round_or_sqrt(win95_xmm_state *state, volatile BYTE *reg,
     if (square_root && denormal_bits(bits, single) && !sign_bit(bits, single)) {
         state->mxcsr |= 0x02;
     }
+#ifdef WIN9X_CORECLR
+    state->holding_softfloat_lock = FALSE;
+#endif
     InterlockedExchange(&softfloat_busy, 0);
     SetLastError(last_error);
 }
@@ -589,6 +610,9 @@ static void convert_float_width(win95_xmm_state *state, volatile BYTE *reg,
     while (InterlockedExchange(&softfloat_busy, 1)) {
         Sleep(0);
     }
+#ifdef WIN9X_CORECLR
+    state->holding_softfloat_lock = TRUE;
+#endif
     softfloat_roundingMode = rounding[(state->mxcsr >> 13) & 3];
     softfloat_exceptionFlags = 0;
     DWORD flags = 0;
@@ -615,6 +639,9 @@ static void convert_float_width(win95_xmm_state *state, volatile BYTE *reg,
     }
     state->mxcsr |= flags | exception_bits(softfloat_exceptionFlags);
 
+#ifdef WIN9X_CORECLR
+    state->holding_softfloat_lock = FALSE;
+#endif
     InterlockedExchange(&softfloat_busy, 0);
     SetLastError(last_error);
 }
@@ -750,8 +777,14 @@ static BOOL emulate_xmm(CONTEXT *context, win95_xmm_state *state)
         case 0x71:
         case 0x72:
         case 0x73:
-        case 0xd3: // PSRLQ with a vector count.
-        case 0xf3: // PSLLQ with a vector count.
+        case 0xd1: // PSRLW/D/Q with a vector count.
+        case 0xd2:
+        case 0xd3:
+        case 0xe1: // PSRAW/D with a vector count.
+        case 0xe2:
+        case 0xf1: // PSLLW/D/Q with a vector count.
+        case 0xf2:
+        case 0xf3:
         case 0x74:
         case 0x75:
         case 0x76:
@@ -1121,12 +1154,16 @@ static BOOL emulate_xmm(CONTEXT *context, win95_xmm_state *state)
             } else {
                 return FALSE;
             }
-        } else if (opcode == 0xd3 || opcode == 0xf3) {
+        } else if ((opcode >= 0xd1 && opcode <= 0xd3) ||
+            (opcode >= 0xe1 && opcode <= 0xe2) || (opcode >= 0xf1 && opcode <= 0xf3)) {
             if (!registers && ((ULONG_PTR)operand & 15)) {
                 return FALSE;
             }
             uint64_t count = load_bits(operand, 8);
-            packed_shift(reg, 8, count < 64 ? (unsigned)count : 64, opcode == 0xf3, FALSE);
+            unsigned width = 2u << ((opcode & 0xf) - 1);
+            unsigned bits = width * 8;
+            packed_shift(reg, width, count < bits ? (unsigned)count : bits,
+                opcode >= 0xf1, opcode >= 0xe1 && opcode <= 0xe2);
         } else if (opcode == 0xf4) {
             if (!registers && ((ULONG_PTR)operand & 15)) {
                 return FALSE;

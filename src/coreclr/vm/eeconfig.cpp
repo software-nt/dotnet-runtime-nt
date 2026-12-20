@@ -592,6 +592,14 @@ HRESULT EEConfig::sync()
 
     fEnableRCWCleanupOnSTAShutdown = (CLRConfig::GetConfigValue(CLRConfig::INTERNAL_EnableRCWCleanupOnSTAShutdown) != 0);
     m_fBuiltInCOMInteropSupported = Configuration::GetKnobBooleanValue(W("System.Runtime.InteropServices.BuiltInComInterop.IsSupported"), true);
+#ifdef TARGET_WINDOWS_95
+    if (!Thread::SupportsMta())
+    {
+        // Built-in COM marshalling is outside the stock Win95 profile. Merely
+        // starting a managed worker must not require installing DCOM.
+        m_fBuiltInCOMInteropSupported = false;
+    }
+#endif
 #endif // FEATURE_COMINTEROP
 
 #ifdef _DEBUG

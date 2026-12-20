@@ -236,6 +236,7 @@ THUNK(BOOL, FlsSetValue, 8, (DWORD index, void *data))
     return native != NULL ? native(index, data) : TlsSetValue(index, data);
 }
 
+#ifndef WIN9X_CORECLR
 /* Windows 9x only offers a process exception filter, which runs later
    in dispatch than a vectored exception handler. */
 THUNK(void *, AddVectoredExceptionHandler, 8, (ULONG first, LPTOP_LEVEL_EXCEPTION_FILTER handler))
@@ -287,6 +288,8 @@ THUNK(BOOL, SetXStateFeaturesMask, 12, (CONTEXT *context, DWORD64 features))
     return FALSE;
 }
 
+#endif // !WIN9X_CORECLR
+
 THUNK(HANDLE, CreateMemoryResourceNotification, 4, (int type))
 {
     SetLastError(ERROR_NOT_SUPPORTED);
@@ -310,6 +313,7 @@ THUNK(HMODULE, GetModuleHandleW, 4, (const wchar_t *name))
     return GetModuleHandleA(ansi);
 }
 
+#ifndef WIN9X_CORECLR
 THUNK(BOOL, GetModuleHandleExW, 12, (DWORD flags, const WCHAR *name, HMODULE *module))
 {
     *module = NULL;
@@ -335,6 +339,8 @@ THUNK(BOOL, GetModuleHandleExW, 12, (DWORD flags, const WCHAR *name, HMODULE *mo
     }
     return *module != NULL;
 }
+
+#endif // !WIN9X_CORECLR
 
 THUNK(BOOL, GetLogicalProcessorInformation, 8, (void *info, DWORD *size))
 {

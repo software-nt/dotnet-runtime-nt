@@ -3860,9 +3860,9 @@ void PInvokeMethodDesc::InterlockedSetPInvokeFlags(WORD wFlags)
 
 
 #ifdef TARGET_WINDOWS
-#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_NT6)
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_NT6) || defined(TARGET_WINDOWS_95)
 extern "C" FARPROC WINAPI CoreCLRLegacyGetProcAddress(HMODULE module, const char *name);
-#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_NT6
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_NT6 || TARGET_WINDOWS_95
 
 FARPROC PInvokeMethodDesc::FindEntryPointWithMangling(NATIVE_LIBRARY_HANDLE hMod, PTR_CUTF8 entryPointName)
 {
@@ -3874,11 +3874,11 @@ FARPROC PInvokeMethodDesc::FindEntryPointWithMangling(NATIVE_LIBRARY_HANDLE hMod
     }
     CONTRACTL_END;
 
-#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_NT6)
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_NT6) || defined(TARGET_WINDOWS_95)
     FARPROC pFunc = CoreCLRLegacyGetProcAddress(hMod, entryPointName);
 #else
     FARPROC pFunc = GetProcAddress(hMod, entryPointName);
-#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_NT6
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_NT6 || TARGET_WINDOWS_95
 
 #if defined(TARGET_X86)
 

@@ -22,10 +22,10 @@
 #include <amd64/DivInstructionDecoder.h>
 #endif
 
-#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_95)
 extern bool g_legacyWindowsExceptionDispatch;
 LONG WINAPI CLRVectoredExceptionHandlerShim(PEXCEPTION_POINTERS pExceptionInfo);
-#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_95
 
 extern MethodDesc* g_pThreadStartCallbackMethodDesc;
 extern MethodDesc* g_pGCRunFinalizersMethodDesc;
@@ -448,6 +448,11 @@ static void DispatchLongJmp(IN     PEXCEPTION_RECORD   pExceptionRecord,
 }
 #endif
 
+#ifdef TARGET_WINDOWS_95
+extern "C" BOOL __cdecl Win95TryEmulate(EXCEPTION_RECORD *, CONTEXT *);
+extern "C" BOOL __cdecl Win95DecodeFaultAddress(const CONTEXT *, DWORD *);
+#endif
+
 EXTERN_C EXCEPTION_DISPOSITION __cdecl
 ProcessCLRException(IN     PEXCEPTION_RECORD   pExceptionRecord,
                     IN     PVOID               pEstablisherFrame,
@@ -463,9 +468,34 @@ ProcessCLRException(IN     PEXCEPTION_RECORD   pExceptionRecord,
     STATIC_CONTRACT_GC_TRIGGERS;
     STATIC_CONTRACT_THROWS;
 
+#ifdef TARGET_WINDOWS_95
+    if (Win95TryEmulate(pExceptionRecord, pContextRecord))
+    {
+        return ExceptionContinueExecution;
+    }
+    // Win95 supplies -1 as the fault address even for a null dereference.
+    // Preserve the NT record unless an actual Win9x managed/helper memory operand can
+    // be decoded. Unknown/unsafe accesses retain normal fatal-AV behavior.
+    #pragma warning(push)
+    #pragma warning(disable:4996)
+    if (pExceptionRecord->ExceptionCode == STATUS_ACCESS_VIOLATION &&
+        pExceptionRecord->NumberParameters == 2 && pExceptionRecord->ExceptionInformation[1] == ~0u &&
+        (GetVersion() & 0x80000000u) != 0 &&
+        (ExecutionManager::IsManagedCode(GetIP(pContextRecord)) ||
+            IsIPInMarkedJitHelper(GetIP(pContextRecord)) || IsIPInWriteBarrierCodeCopy(GetIP(pContextRecord))))
+    {
+        DWORD address;
+        if (Win95DecodeFaultAddress(pContextRecord, &address))
+        {
+            pExceptionRecord->ExceptionInformation[1] = address;
+        }
+    }
+    #pragma warning(pop)
+#endif
+
     Thread* pThread         = GetThread();
 
-#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_95)
     if (g_legacyWindowsExceptionDispatch && !(pExceptionRecord->ExceptionFlags & EXCEPTION_UNWINDING))
     {
         EXCEPTION_POINTERS exceptionPointers = { pExceptionRecord, pContextRecord };
@@ -474,7 +504,7 @@ ProcessCLRException(IN     PEXCEPTION_RECORD   pExceptionRecord,
             return ExceptionContinueExecution;
         }
     }
-#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_95
 
     // On x86 we don't have dispatcher context
 #ifndef TARGET_X86

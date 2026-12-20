@@ -2,11 +2,16 @@
 # The .NET Foundation licenses this file to you under the MIT license.
 
 # Opt-in native CoreCLR compatibility. Native AOT keeps its publish-time profiles.
-set(CLR_CMAKE_LEGACY_WINDOWS "" CACHE STRING "Legacy Windows runtime baseline (win_nt4, win_nt5 or win_nt6)")
+set(CLR_CMAKE_LEGACY_WINDOWS "" CACHE STRING "Legacy Windows runtime baseline (win_95, win_nt4, win_nt5 or win_nt6)")
+if(CLR_CMAKE_LEGACY_WINDOWS STREQUAL "win_95")
+  include(${CMAKE_CURRENT_LIST_DIR}/win95.cmake)
+  return()
+endif()
 if(CLR_CMAKE_LEGACY_WINDOWS STREQUAL "win_nt6")
   include(${CMAKE_CURRENT_LIST_DIR}/winnt6.cmake)
   return()
 endif()
+
 if(NOT CLR_CMAKE_LEGACY_WINDOWS STREQUAL "")
   if(NOT CLR_CMAKE_LEGACY_WINDOWS STREQUAL "win_nt4" AND NOT CLR_CMAKE_LEGACY_WINDOWS STREQUAL "win_nt5")
     message(FATAL_ERROR "Unknown CoreCLR legacy Windows profile")

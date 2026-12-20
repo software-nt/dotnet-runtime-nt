@@ -2458,7 +2458,13 @@ void DebuggerLazyInit::Init()
     {
         ThrowOutOfMemory();
     }
+#ifdef TARGET_WINDOWS_95
+    // The event above is explicitly inheritable. Win9x has no functional
+    // GetHandleInformation, so pass that known flag to the duplicating wrapper.
+    if (!m_exUnmanagedAttachEvent.CreateFromOSHandle(unmanagedAttachEvent, true))
+#else
     if (!m_exUnmanagedAttachEvent.CreateFromOSHandle(unmanagedAttachEvent))
+#endif
     {
         ThrowLastError();
     }

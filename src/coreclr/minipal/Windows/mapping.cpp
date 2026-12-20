@@ -82,7 +82,7 @@ static bool IsValidMemoryRange(void* address, size_t size)
 }
 #endif // !NDEBUG
 
-#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_95)
 static bool UsesImplicitlyExecutableMappings()
 {
     // NT4/NT5.0 x86 predate DEP and the explicit executable file-mapping flags
@@ -92,14 +92,14 @@ static bool UsesImplicitlyExecutableMappings()
     DWORD version = GetVersion();
     #pragma warning(pop)
     DWORD ntVersion = version & 0x8000ffffu;
-    return ntVersion == 4 || ntVersion == 5;
+    return ntVersion == 4 || ntVersion == 5 || ntVersion == 0x80000004u;
 }
-#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_95
 
 VMToOSInterface::MemoryMapHandle VMToOSInterface::CreateMemoryMapping(MemoryMapHandle fileHandle, uint64_t size, MemoryProtection protection)
 {
     DWORD nativeProtection = GetNativeProtection(protection);
-#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_95)
     if (UsesImplicitlyExecutableMappings())
     {
         if (nativeProtection == PAGE_EXECUTE || nativeProtection == PAGE_EXECUTE_READ)
@@ -111,7 +111,7 @@ VMToOSInterface::MemoryMapHandle VMToOSInterface::CreateMemoryMapping(MemoryMapH
             nativeProtection = PAGE_READWRITE;
         }
     }
-#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_95
 
     return CreateFileMappingW(fileHandle, nullptr, nativeProtection,
         static_cast<DWORD>(size >> 32), static_cast<DWORD>(size), nullptr);
@@ -224,7 +224,7 @@ void* VMToOSInterface::MapMemory(MemoryMapHandle mapping, uint64_t offset, void*
             return nullptr;
     }
 
-#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5) || defined(TARGET_WINDOWS_95)
     if (UsesImplicitlyExecutableMappings() && (access & FILE_MAP_EXECUTE) != 0)
     {
         access &= ~FILE_MAP_EXECUTE;
@@ -233,7 +233,7 @@ void* VMToOSInterface::MapMemory(MemoryMapHandle mapping, uint64_t offset, void*
             access = FILE_MAP_READ;
         }
     }
-#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_95
 
     void* view = MapViewOfFile(mapping, access, static_cast<DWORD>(offset >> 32), static_cast<DWORD>(offset), size);
     if (view == nullptr && GetLastError() == ERROR_SUCCESS)

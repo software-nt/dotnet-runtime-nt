@@ -128,7 +128,18 @@ PEImageLayout* PEImageLayout::Load(PEImage* pOwner, HRESULT* loadFailure)
     STANDARD_VM_CONTRACT;
 
 #ifdef TARGET_WINDOWS
-    if (pOwner->IsFile() && !pOwner->IsInBundle())
+#ifdef TARGET_WINDOWS_95
+    // Win9x's native loader does not understand managed images. In particular,
+    // IL-only assemblies import mscoree.dll, which stock Win95 never provided.
+    // Use the runtime's existing validated IL image mapper on Win9x instead.
+    #pragma warning(push)
+    #pragma warning(disable:4996)
+    bool useOsLoader = (GetVersion() & 0x80000000u) == 0;
+    #pragma warning(pop)
+#else
+    const bool useOsLoader = true;
+#endif
+    if (useOsLoader && pOwner->IsFile() && !pOwner->IsInBundle())
     {
         PEImageLayoutHolder pAlloc(new LoadedImageLayout(pOwner, loadFailure));
         if (pAlloc->GetBase() != NULL)

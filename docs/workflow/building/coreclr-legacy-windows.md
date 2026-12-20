@@ -3,9 +3,9 @@
 The opt-in CoreCLR profiles run x86 managed IL on Windows NT 4 SP6 (`win_nt4`)
 and Windows 2000 SP4 (`win_nt5`), and x86 or x64 managed IL on Windows 7 or later
 (`win_nt6`). They extend the Native AOT work through a separate build path.
-Current `main` builds .NET 12. All three profiles also run on Windows 11.
-The NT4 and NT5 CoreCLR profiles remain x86-only; these changes do not add
-9x CoreCLR support.
+Current `main` builds .NET 12. All three NT profiles also run on Windows 11.
+The NT4 and NT5 CoreCLR profiles remain x86-only. The separate x86 Windows 95
+prototype is described below.
 
 This is a runtime foundation, not a complete SDK distribution. The supported
 entry point is the source-built `corerun.exe`, with the matching runtime and
@@ -246,3 +246,58 @@ The available Windows 7 guest is SP1 x64, supporting both native x64 and x86
 WOW64 testing. Windows 7 RTM and Vista are not qualified by those results.
 The adapters retain optional XState and DLL-search fallbacks for installations
 without the corresponding Windows 7 updates.
+
+## Windows 95 prototype
+
+The separate x86 `win_95` CoreCLR profile uses MSVC for the runtime/JIT, i686 GCC
+for the compatibility/CPU-emulation objects, and LLVM's assembler and PE linker.
+It reuses the Native AOT software-SSE decoder and an integer-only SoftFloat 3e
+archive. It does not install an OS compatibility layer. Current main is .NET 12.
+
+Start with the normal x86 Release build and matching managed framework described
+above. In an x86 MSVC developer environment, configure the native object directory
+with `-DCLR_CMAKE_LEGACY_WINDOWS=win_95` and
+`-DCLR_CMAKE_WIN95_SOFTFLOAT=C:/path/to/SoftFloat-3e`. The latter directory must
+contain the already-built integer-only archive at
+`build/Win32-SSE2-MinGW/softfloat.a`, as used by the Native AOT Win95 profile.
+`i686-w64-mingw32-gcc.exe`, `lld-link.exe`, `llvm-mc.exe`, `llvm-ar.exe`,
+`llvm-objcopy.exe`, `llvm-nm.exe`, and Python must be available. The selected MSVC
+CRT must provide the tested x86 CxxFrameHandler3 ABI; the build script extracts
+and renames its object in the build tree without modifying the installed CRT.
+
+Build `coreclr`, `clrjit`, and `corerun`. Take native files from the object tree,
+including `win95_xmm.dll`, `win95_ucrt.dll`, and `win95_bcrypt.dll`, and stage them
+beside matching CoreLib/framework/app assemblies. Incremental native CMake builds
+do not refresh the installed bin copies. Retain the invariant-globalization,
+legacy-clock and diagnostics settings used for NT, plus these tested properties:
+
+```text
+System.Diagnostics.Tracing.EventSource.IsSupported=false
+System.IO.UseWin32DirectoryEnumeration=true
+System.Runtime.InteropServices.UseExplicitGCHandleChecks=true
+System.Diagnostics.Process.UseToolhelpSnapshot=true
+```
+
+On actual Win95 the profile uses CoreCLR's validated managed PE mapper and
+single executable mappings. Its native DLL boundary delivers missing PE TLS
+thread callbacks, so C++ thread-local state is initialized and removed before
+DLL teardown. Software-SSE operand faults are returned to managed exception
+handling at the original PC; unrecognized fault addresses remain access
+violations. Modern Windows retains native mapping, COM and TLS callback behavior.
+
+This remains an experimental runtime foundation. Release builds pass the focused
+CoreCLR/API/Fisl qualification on stock Windows 95 OSR2.1 and Windows 11. Checked
+Win95 builds and Windows 98 need their own tests. Software SSE makes startup much
+slower than on NT; validation children need more than a five-second deadline and
+must receive the same legacy runtime properties as their parent. Default
+managed threads work without COM initialization where MTA is unavailable; explicit
+MTA and built-in COM interop are unavailable there. The profile does not implement
+NT stack-guard restoration, general cryptography, globalization, asynchronous
+native I/O, mixed-mode hosting, arbitrary dynamic loading of CoreCLR/JIT, fibers,
+or the SDK/debugger/tooling distribution. Only system RNG is supplied by its
+BCrypt facade. The software-SSE decoder covers selected instruction forms, not a
+complete CPU emulator. Keep the CPU baseline and these limits in application
+compatibility claims.
+
+For source state, native fixtures, guest receipts and qualification boundaries,
+see `research/dotnet/coreclr-win95-20261219` in the surrounding workspace.

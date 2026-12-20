@@ -3648,7 +3648,17 @@ void Thread::PrepareApartmentAndContext()
         ResetThreadState((Thread::ThreadState)(TS_InSTA | TS_InMTA));
 
         // Attempt to set the requested apartment state.
+#ifdef TARGET_WINDOWS_95
+        // Runtime workers request MTA by default even when they do no COM work.
+        // Keep them uninitialized on stock Win95; explicit managed MTA requests
+        // are rejected before an unstarted thread receives this flag.
+        if (aState != AS_InMTA || SupportsMta())
+        {
+            SetApartment(aState);
+        }
+#else
         SetApartment(aState);
+#endif
     }
 
     // In the case where we own the thread and we have switched it to a different
@@ -5506,6 +5516,23 @@ BOOL Thread::DetermineIfGuardPagePresent()
     CONTRACTL_END;
 
 #ifndef TARGET_UNIX
+#ifdef TARGET_WINDOWS_95
+    #pragma warning(push)
+    #pragma warning(disable:4996)
+    if ((GetVersion() & 0x80000000u) != 0)
+    {
+        // Win9x uses a committed PAGE_NOACCESS page at TIB.StackLimit for
+        // automatic stack growth; VirtualProtect rejects PAGE_GUARD there.
+        // Do not mistake a normal Win9x stack for an exhausted NT guard page.
+        UINT_PTR limit = reinterpret_cast<UINT_PTR>(ClrTeb::GetStackLimit());
+        MEMORY_BASIC_INFORMATION info;
+        return limit > reinterpret_cast<UINT_PTR>(GetCachedStackLimit()) &&
+            limit < reinterpret_cast<UINT_PTR>(GetCurrentSP()) &&
+            VirtualQuery(reinterpret_cast<void*>(limit), &info, sizeof(info)) == sizeof(info) &&
+            info.State == MEM_COMMIT && info.Protect == PAGE_NOACCESS;
+    }
+    #pragma warning(pop)
+#endif
     BOOL bStackGuarded = FALSE;
     UINT_PTR uStackBase = (UINT_PTR)GetCachedStackBase();
     UINT_PTR uStackLimit = (UINT_PTR)GetCachedStackLimit();
@@ -5653,6 +5680,18 @@ VOID Thread::RestoreGuardPage()
         LOG((LF_EH, LL_INFO100, "Thread::RestoreGuardPage: no need to restore... guard page is already there.\n"));
         return;
     }
+
+#ifdef TARGET_WINDOWS_95
+    #pragma warning(push)
+    #pragma warning(disable:4996)
+    if ((GetVersion() & 0x80000000u) != 0)
+    {
+        // Win9x cannot recreate an NT PAGE_GUARD. Never continue after losing
+        // its OS-managed growth page; stack-overflow recovery is unsupported.
+        EEPOLICY_HANDLE_FATAL_ERROR(COR_E_STACKOVERFLOW);
+    }
+    #pragma warning(pop)
+#endif
 
     UINT_PTR approxStackPointer;
     UINT_PTR guardPageBase;
