@@ -22,10 +22,10 @@
 #include <amd64/DivInstructionDecoder.h>
 #endif
 
-#ifdef TARGET_WINDOWS_NT5
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
 extern bool g_legacyWindowsExceptionDispatch;
 LONG WINAPI CLRVectoredExceptionHandlerShim(PEXCEPTION_POINTERS pExceptionInfo);
-#endif // TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
 
 extern MethodDesc* g_pThreadStartCallbackMethodDesc;
 extern MethodDesc* g_pGCRunFinalizersMethodDesc;
@@ -465,7 +465,7 @@ ProcessCLRException(IN     PEXCEPTION_RECORD   pExceptionRecord,
 
     Thread* pThread         = GetThread();
 
-#ifdef TARGET_WINDOWS_NT5
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
     if (g_legacyWindowsExceptionDispatch && !(pExceptionRecord->ExceptionFlags & EXCEPTION_UNWINDING))
     {
         EXCEPTION_POINTERS exceptionPointers = { pExceptionRecord, pContextRecord };
@@ -474,7 +474,7 @@ ProcessCLRException(IN     PEXCEPTION_RECORD   pExceptionRecord,
             return ExceptionContinueExecution;
         }
     }
-#endif // TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
 
     // On x86 we don't have dispatcher context
 #ifndef TARGET_X86

@@ -302,14 +302,14 @@ namespace pal
             return false;
         }
 
-#ifdef TARGET_WINDOWS_NT5
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
         // This host imports CoreCLR at process startup for pre-Vista static TLS.
-        // NT 5.0 has no pinning API; retain the LoadLibrary reference for its lifetime.
+        // NT4/NT5.0 have no pinning API; retain the LoadLibrary reference for its lifetime.
         if (::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "GetModuleHandleExW") == nullptr)
         {
             return true;
         }
-#endif // TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
 
         // Pin the module - CoreCLR.dll does not support being unloaded.
         HMODULE unused;
@@ -335,15 +335,15 @@ public:
 
     void before_execute_assembly(const pal::string_t& assembly)
     {
-#ifdef TARGET_WINDOWS_NT5
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
         _actCxt = INVALID_HANDLE_VALUE;
         _actCookie = ULONG_PTR{};
-        // NT 5.0 predates activation contexts; there is no manifest to activate.
+        // NT4/NT5.0 predate activation contexts; there is no manifest to activate.
         if (::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "CreateActCtxW") == nullptr)
         {
             return;
         }
-#endif // TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
         ACTCTX cxt{};
         cxt.cbSize = sizeof(cxt);
         cxt.dwFlags = (ACTCTX_FLAG_APPLICATION_NAME_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID);

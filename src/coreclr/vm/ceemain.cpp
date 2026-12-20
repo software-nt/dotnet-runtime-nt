@@ -1657,9 +1657,9 @@ LONG DllMainFilter(PEXCEPTION_POINTERS p, PVOID pv)
 // up in MSCOREE land. Separating the DllMain tasks is simply for
 // convenience due to the dual build trees.
 //*****************************************************************************
-#ifdef TARGET_WINDOWS_NT5
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
 static void LegacyWindowsThreadDetach();
-#endif // TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
 
 BOOL STDMETHODCALLTYPE EEDllMain( // TRUE on success, FALSE on error.
     HINSTANCE   hInst,             // Instance handle of the loaded module.
@@ -1690,13 +1690,13 @@ BOOL STDMETHODCALLTYPE EEDllMain( // TRUE on success, FALSE on error.
 
     switch (pParam->dwReason)
         {
-#ifdef TARGET_WINDOWS_NT5
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
             case DLL_THREAD_DETACH:
             {
                 LegacyWindowsThreadDetach();
                 break;
             }
-#endif // TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
             case DLL_PROCESS_DETACH:
             {
                 // lpReserved is NULL if we're here because someone called FreeLibrary
@@ -1808,12 +1808,12 @@ static void __stdcall FiberDetachCallback(void* lpFlsData)
     t_flsState = FLS_STATE_INVOKED;
 }
 
-#ifdef TARGET_WINDOWS_NT5
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
 static bool g_legacyWindowsTls = false;
 
 static void LegacyWindowsThreadDetach()
 {
-    // NT 5.0 has no FLS destruction callback. Managed-owned threads normally
+    // NT4/NT5.0 have no FLS destruction callback. Managed-owned threads normally
     // detach before reaching the loader; foreign threads reach this fallback.
     // Unlike FLS this runs under loader lock, so foreign-thread shutdown needs
     // additional stress coverage when combined with concurrent DLL loading.
@@ -1826,13 +1826,13 @@ static void LegacyWindowsThreadDetach()
         }
     }
 }
-#endif // TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
 
 void InitFlsSlot()
 {
-#ifdef TARGET_WINDOWS_NT5
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
     g_legacyWindowsTls = GetProcAddress(GetModuleHandleW(W("kernel32.dll")), "FlsAlloc") == NULL;
-#endif // TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
     // We use fiber detach callbacks to run our thread shutdown code because the fiber detach
     // callback is made without the OS loader lock
     g_flsIndex = FlsAlloc(FiberDetachCallback);

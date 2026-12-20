@@ -385,7 +385,7 @@ if(NOT CLR_CMAKE_HOST_MACCATALYST AND NOT CLR_CMAKE_HOST_IOS AND NOT CLR_CMAKE_H
 endif(NOT CLR_CMAKE_HOST_MACCATALYST AND NOT CLR_CMAKE_HOST_IOS AND NOT CLR_CMAKE_HOST_TVOS)
 
 # Apply the opt-in profile only to native runtime entry points.
-foreach(_legacy_target coreclr clrjit corerun winnt5_ucrt winnt6_ucrt singlefilehost)
+foreach(_legacy_target coreclr clrjit corerun winnt4_ucrt winnt5_ucrt winnt6_ucrt singlefilehost)
   if(TARGET ${_legacy_target})
     target_legacy_windows(${_legacy_target})
   endif()

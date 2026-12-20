@@ -82,23 +82,24 @@ static bool IsValidMemoryRange(void* address, size_t size)
 }
 #endif // !NDEBUG
 
-#ifdef TARGET_WINDOWS_NT5
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
 static bool UsesImplicitlyExecutableMappings()
 {
-    // NT 5.0 x86 predates DEP and the explicit executable file-mapping flags
+    // NT4/NT5.0 x86 predate DEP and the explicit executable file-mapping flags
     // introduced in XP SP2/Server 2003 SP1. Its ordinary views are executable.
     #pragma warning(push)
     #pragma warning(disable:4996) // GetVersion is needed only to identify NT 5.0.
     DWORD version = GetVersion();
     #pragma warning(pop)
-    return (version & 0x8000ffffu) == 5;
+    DWORD ntVersion = version & 0x8000ffffu;
+    return ntVersion == 4 || ntVersion == 5;
 }
-#endif // TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
 
 VMToOSInterface::MemoryMapHandle VMToOSInterface::CreateMemoryMapping(MemoryMapHandle fileHandle, uint64_t size, MemoryProtection protection)
 {
     DWORD nativeProtection = GetNativeProtection(protection);
-#ifdef TARGET_WINDOWS_NT5
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
     if (UsesImplicitlyExecutableMappings())
     {
         if (nativeProtection == PAGE_EXECUTE || nativeProtection == PAGE_EXECUTE_READ)
@@ -110,7 +111,7 @@ VMToOSInterface::MemoryMapHandle VMToOSInterface::CreateMemoryMapping(MemoryMapH
             nativeProtection = PAGE_READWRITE;
         }
     }
-#endif // TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
 
     return CreateFileMappingW(fileHandle, nullptr, nativeProtection,
         static_cast<DWORD>(size >> 32), static_cast<DWORD>(size), nullptr);
@@ -223,7 +224,7 @@ void* VMToOSInterface::MapMemory(MemoryMapHandle mapping, uint64_t offset, void*
             return nullptr;
     }
 
-#ifdef TARGET_WINDOWS_NT5
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
     if (UsesImplicitlyExecutableMappings() && (access & FILE_MAP_EXECUTE) != 0)
     {
         access &= ~FILE_MAP_EXECUTE;
@@ -232,7 +233,7 @@ void* VMToOSInterface::MapMemory(MemoryMapHandle mapping, uint64_t offset, void*
             access = FILE_MAP_READ;
         }
     }
-#endif // TARGET_WINDOWS_NT5
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5
 
     void* view = MapViewOfFile(mapping, access, static_cast<DWORD>(offset >> 32), static_cast<DWORD>(offset), size);
     if (view == nullptr && GetLastError() == ERROR_SUCCESS)

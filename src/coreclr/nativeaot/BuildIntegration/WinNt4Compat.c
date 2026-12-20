@@ -228,6 +228,7 @@ THUNK(BOOL, FlsSetValue, 8, (DWORD index, void *data))
     return native != NULL ? native(index, data) : TlsSetValue(index, data);
 }
 
+#ifndef WINNT4_CORECLR
 /* Windows NT 4 only offers a process exception filter, which runs later
    in dispatch than a vectored exception handler. */
 THUNK(void *, AddVectoredExceptionHandler, 8, (ULONG first, LPTOP_LEVEL_EXCEPTION_FILTER handler))
@@ -236,6 +237,9 @@ THUNK(void *, AddVectoredExceptionHandler, 8, (ULONG first, LPTOP_LEVEL_EXCEPTIO
     return (void *)handler;
 }
 
+#endif // !WINNT4_CORECLR
+
+#ifndef WINNT4_FULL_CAPTURE_CONTEXT
 THUNK(void, RtlCaptureContext, 4, (CONTEXT *context))
 {
     /* The Native AOT x86 caller uses only CS and SS. */
@@ -246,6 +250,9 @@ THUNK(void, RtlCaptureContext, 4, (CONTEXT *context))
     context->SegSs = ss;
 }
 
+#endif // !WINNT4_FULL_CAPTURE_CONTEXT
+
+#ifndef WINNT4_CORECLR
 THUNK(BOOL, CopyContext, 12, (CONTEXT *to, DWORD flags, CONTEXT *from))
 {
     *to = *from;
@@ -280,6 +287,8 @@ THUNK(BOOL, SetXStateFeaturesMask, 12, (CONTEXT *context, DWORD64 features))
     return FALSE;
 }
 
+#endif // !WINNT4_CORECLR
+
 THUNK(HANDLE, CreateMemoryResourceNotification, 4, (int type))
 {
     SetLastError(ERROR_NOT_SUPPORTED);
@@ -288,6 +297,13 @@ THUNK(HANDLE, CreateMemoryResourceNotification, 4, (int type))
 
 THUNK(BOOL, GetModuleHandleExW, 12, (DWORD flags, const WCHAR *name, HMODULE *module))
 {
+#ifdef WINNT4_CORECLR
+    typedef BOOL (WINAPI *native_fn)(DWORD, const WCHAR *, HMODULE *);
+    native_fn native = (native_fn)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetModuleHandleExW");
+    if (native != NULL) {
+        return native(flags, name, module);
+    }
+#endif // WINNT4_CORECLR
     *module = NULL;
     if (!(flags & GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT)) {
         SetLastError(ERROR_NOT_SUPPORTED);

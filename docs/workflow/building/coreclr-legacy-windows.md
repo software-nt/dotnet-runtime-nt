@@ -1,22 +1,23 @@
 # Experimental CoreCLR on legacy Windows
 
-The opt-in CoreCLR profiles run x86 managed IL on Windows 2000 SP4 (`win_nt5`)
-and x86 or x64 managed IL on Windows 7 or later (`win_nt6`). They are separate
-extensions to the Native AOT profiles. The current `main` checkout builds
-.NET 12. Windows 11 is also tested with both profiles. The NT5 CoreCLR profile
-remains x86-only; these changes do not add NT4 or 9x CoreCLR support.
+The opt-in CoreCLR profiles run x86 managed IL on Windows NT 4 SP6 (`win_nt4`)
+and Windows 2000 SP4 (`win_nt5`), and x86 or x64 managed IL on Windows 7 or later
+(`win_nt6`). They extend the Native AOT work through a separate build path.
+Current `main` builds .NET 12. All three profiles also run on Windows 11.
+The NT4 and NT5 CoreCLR profiles remain x86-only; these changes do not add
+9x CoreCLR support.
 
 This is a runtime foundation, not a complete SDK distribution. The supported
 entry point is the source-built `corerun.exe`, with the matching runtime and
 framework assemblies beside it. `dotnet.exe`, hostfxr, hostpolicy, MSBuild and
 SDK installation/packaging have not been ported by these changes.
 
-## NT5 build
+## NT4/NT5 build
 
 Build on a supported Windows host with the normal runtime prerequisites,
 an i686 MinGW GCC compiler, and LLD's PE linker. GCC compiles the compatibility
 C object; MSVC builds CoreCLR and the JIT. The profile uses LLD because MSVC's
-linker cannot emit the required NT 5.0 subsystem minimum. Diagnostic helper
+linker cannot emit the required NT 4.0/5.0 subsystem minimum. Diagnostic helper
 DLLs retain the MSVC linker and are not qualified for legacy deployment.
 
 For a complete Release build, put `i686-w64-mingw32-gcc.exe` and `lld-link.exe`
@@ -25,6 +26,9 @@ on `PATH` and pass the profile through the normal build driver:
 ```powershell
 .\build.cmd -subset clr+libs+host -arch x86 -rc Release -lc Release /m:6 /nr:false /p:NoPgoOptimize=true /p:NativeOptimizationDataSupported=false /p:CMakeArgs=-DCLR_CMAKE_LEGACY_WINDOWS=win_nt5
 ```
+
+Replace `win_nt5` with `win_nt4` for NT 4 SP6. Both profiles support the same
+build-driver option and have separate compatibility C sources and facades.
 
 The profile disables MSVC link-time code generation, which LLD cannot consume,
 and keeps the CRT linked statically. The usual Release UCRT dependency cannot be
@@ -62,8 +66,11 @@ these outputs from its object directory:
 - `hosts/corerun/corerun.exe`
 - `dlls/mscoree/coreclr/coreclr.dll`
 - `jit/clrjit.dll`
-- `winnt5_bcrypt.dll`
-- `winnt5_ucrt.dll`
+- `winnt5_bcrypt.dll` and `winnt5_ucrt.dll` for `win_nt5`
+- `winnt4_bcrypt.dll` and `winnt4_ucrt.dll` for `win_nt4`
+
+Stage only the matching profile's native files. Switching a cached build directory
+can leave older files with the other profile's names in its output directory.
 
 Keep application DLLs and their dependencies in the same staging directory, then
 run from there:
@@ -90,19 +97,19 @@ Embedding hosts need the same startup-loading arrangement; arbitrary dynamic
 hosting is not supported. See Microsoft's
 [static TLS restrictions](https://learn.microsoft.com/en-us/cpp/parallel/thread-local-storage-tls).
 
-Windows 2000 has no vectored exception handlers. The x86 CLR frame handler invokes
+NT 4 and Windows 2000 have no vectored exception handlers. The x86 CLR frame handler invokes
 the managed-fault dispatch path instead. Native unhandled-exception filters are
 not used as a replacement for first-chance dispatch. The context capture includes
 x86 integer, control, segment and floating-point/SSE state. Stack handling uses
 the existing path without `SetThreadStackGuarantee` when that API is absent.
 
-Windows 2000 uses a TLS/DLL thread-detach fallback where native FLS is absent.
+NT 4 and Windows 2000 use a TLS/DLL thread-detach fallback where native FLS is absent.
 Foreign-thread callback tests pass with concurrent GC and DLL loading. This
 fallback still runs under loader lock, unlike modern FLS. Those tests are not a
 proof against every loader/GC interaction; mixed-mode DLLs, fibers and embedding
 hosts need further qualification.
 
-Assembly stream loading uses the old executable-mapping semantics only on NT 5.0
+Assembly stream loading uses the old executable-mapping semantics only on NT 4/NT 5.0
 x86. Newer Windows keeps its explicit execute flags. The newer file-mapping flags
 were introduced after Windows 2000; see Microsoft's
 [memory protection constants](https://learn.microsoft.com/en-us/windows/win32/memory/memory-protection-constants).
@@ -112,16 +119,34 @@ Processor topology falls back to one group/node. The runtime still requires its
 normal x86 instruction baseline, including SSE2; the profile does not add support
 for early x86 CPUs. Compatibility code also uses `cmpxchg8b` and `fxsave`.
 
+## NT 4 differences
+
+The NT 4 adapter adds the older file-size, seek, memory-status and write-watch
+behavior to the common runtime adaptations. Managed `RtlGetVersion` calls use
+the same native fallback as runtime calls. Memory write-watch is unavailable;
+the GC uses its existing path without it.
+
+NT 4 has no native timer queues or thread-pool timers. The only CoreCLR native
+consumer of `CreateThreadpoolTimer` is the optional delayed MulticoreJit profile
+writer, which tolerates failure to create that timer. Delayed background profile
+writes are omitted on NT 4. Managed `Timer`, tasks and the portable pool pass the
+focused tests independently of this optional native facility.
+
+COM+ object contexts are unavailable on NT 4. The adapter returns explicit COM
+failure for the missing context APIs and does not claim full COM hosting support.
+The missing security-descriptor control operation also fails explicitly; it does
+not silently weaken an ACL. Diagnostic IPC remains outside qualification.
+
 ## Facades and limits
 
-`winnt5_bcrypt.dll` supplies only `BCryptGenRandom` with the system-preferred RNG
+`winnt4_bcrypt.dll` and `winnt5_bcrypt.dll` each supply only `BCryptGenRandom` with the system-preferred RNG
 flag, backed by the existing Windows CryptoAPI provider. This is enough for
 `Random.Shared` and random-byte requests. It does not implement CNG hashing,
 encryption, certificates or TLS. Roslyn's command-line source reader currently
 fails because `BCryptOpenAlgorithmProvider` is unavailable; that is a separate
 SDK prerequisite, not a successful compiler qualification.
 
-`winnt5_ucrt.dll` supplies the seven allocation exports used by `NativeMemory`
+`winnt4_ucrt.dll` and `winnt5_ucrt.dll` each supply the seven allocation exports used by `NativeMemory`
 and the portable thread pool, using the statically linked CRT. It is not a full
 Universal CRT replacement. Allocation and freeing must use the matching facade.
 Neither facade requires OS installation or a compatibility extension.
@@ -133,8 +158,9 @@ standalone GC DLLs, instruction-level GC stress requiring CoreDisTools, and the
 full SDK remain outside the current qualification. Existing Native AOT profiles
 keep their normal build path and their own documented support scope.
 
-The opt-in CoreCLR profile has been exercised in Checked and Release on both
-Windows 2000 SP4 x86 and Windows 11: nine focused runtime groups, 36 selected
+The NT 4 profile has been exercised in Checked and Release on Windows NT 4 SP6
+x86 and Windows 11. The NT 5 profile has the same original qualification, plus a
+Checked regression run after adding NT 4, on Windows 2000 SP4 and Windows 11: nine focused runtime groups, 36 selected
 API smoke groups, Fisl CLI/console REPL, and three selected groups under
 allocation/transition GC stress. Qualification receipts, build/source identities
 and diagnostic failures are retained in the research folder; this is not a claim

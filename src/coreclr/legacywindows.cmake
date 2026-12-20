@@ -2,22 +2,35 @@
 # The .NET Foundation licenses this file to you under the MIT license.
 
 # Opt-in native CoreCLR compatibility. Native AOT keeps its publish-time profiles.
-set(CLR_CMAKE_LEGACY_WINDOWS "" CACHE STRING "Legacy Windows runtime baseline (win_nt5 or win_nt6)")
+set(CLR_CMAKE_LEGACY_WINDOWS "" CACHE STRING "Legacy Windows runtime baseline (win_nt4, win_nt5 or win_nt6)")
 if(CLR_CMAKE_LEGACY_WINDOWS STREQUAL "win_nt6")
   include(${CMAKE_CURRENT_LIST_DIR}/winnt6.cmake)
   return()
 endif()
 if(NOT CLR_CMAKE_LEGACY_WINDOWS STREQUAL "")
-  if(NOT CLR_CMAKE_LEGACY_WINDOWS STREQUAL "win_nt5")
+  if(NOT CLR_CMAKE_LEGACY_WINDOWS STREQUAL "win_nt4" AND NOT CLR_CMAKE_LEGACY_WINDOWS STREQUAL "win_nt5")
     message(FATAL_ERROR "Unknown CoreCLR legacy Windows profile")
   endif()
   if(NOT CLR_CMAKE_TARGET_WIN32 OR NOT CLR_CMAKE_TARGET_ARCH_I386)
-    message(FATAL_ERROR "CoreCLR win_nt5 currently requires Windows x86")
+    message(FATAL_ERROR "CoreCLR legacy Windows currently requires Windows x86")
+  endif()
+
+  set(CLR_LEGACY_WINDOWS_MODULE WinNt5)
+  set(CLR_LEGACY_WINDOWS_PREFIX winnt5)
+  set(CLR_LEGACY_WINDOWS_BASELINE 5.0)
+  if(CLR_CMAKE_LEGACY_WINDOWS STREQUAL "win_nt4")
+    set(CLR_LEGACY_WINDOWS_MODULE WinNt4)
+    set(CLR_LEGACY_WINDOWS_PREFIX winnt4)
+    set(CLR_LEGACY_WINDOWS_BASELINE 4.0)
   endif()
 
   if(CLR_CMAKE_HOST_ARCH_I386)
-    add_definitions(-DTARGET_WINDOWS_NT5)
-    # LLD cannot consume MSVC /GL objects. NT 5.0 also cannot install the UCRT
+    if(CLR_CMAKE_LEGACY_WINDOWS STREQUAL "win_nt4")
+      add_definitions(-DTARGET_WINDOWS_NT4)
+    else()
+      add_definitions(-DTARGET_WINDOWS_NT5)
+    endif()
+    # LLD cannot consume MSVC /GL objects. Legacy NT also cannot install the UCRT
     # update assumed by the ordinary Release configuration, so retain static CRT.
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
     foreach(_kind EXE SHARED)
@@ -30,44 +43,45 @@ if(NOT CLR_CMAKE_LEGACY_WINDOWS STREQUAL "")
     set(CLR_CMAKE_LEGACY_WINDOWS_LINKER "lld-link.exe" CACHE FILEPATH "Legacy PE linker")
     set(CLR_LEGACY_WINDOWS_HOST_LINKER "${CMAKE_LINKER}")
     set(CMAKE_LINKER "${CLR_CMAKE_LEGACY_WINDOWS_LINKER}")
-    set(_legacy_source "${CMAKE_CURRENT_SOURCE_DIR}/minipal/Windows/WinNt5Compat.c")
-    set(_legacy_object "${CMAKE_CURRENT_BINARY_DIR}/win_nt5_compat.obj")
+    set(_legacy_source "${CMAKE_CURRENT_SOURCE_DIR}/minipal/Windows/${CLR_LEGACY_WINDOWS_MODULE}Compat.c")
+    set(_legacy_object "${CMAKE_CURRENT_BINARY_DIR}/${CLR_CMAKE_LEGACY_WINDOWS}_compat.obj")
     add_custom_command(OUTPUT "${_legacy_object}"
       COMMAND "${CLR_CMAKE_LEGACY_WINDOWS_GCC}" -c -O2 -march=i686 -mno-sse -mno-sse2
         -ffreestanding -fno-stack-protector -D_WIN32_WINNT=0x0A00 -DPSAPI_VERSION=1
         "${_legacy_source}" -o "${_legacy_object}"
       DEPENDS "${_legacy_source}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/nativeaot/BuildIntegration/WinNt5Compat.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/nativeaot/BuildIntegration/${CLR_LEGACY_WINDOWS_MODULE}Compat.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/nativeaot/BuildIntegration/WinNtConsole.inc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/nativeaot/BuildIntegration/WinLegacyAnsi.inc"
         "${CMAKE_CURRENT_SOURCE_DIR}/nativeaot/BuildIntegration/WinLegacyConsoleOutput.inc"
       VERBATIM)
-    add_custom_target(coreclr_winnt5_compat DEPENDS "${_legacy_object}")
+    add_custom_target(coreclr_${CLR_LEGACY_WINDOWS_PREFIX}_compat DEPENDS "${_legacy_object}")
     set(CLR_LEGACY_WINDOWS_OBJECT "${_legacy_object}")
 
     # Managed Random.Shared uses CNG's RNG even when no crypto API is requested.
-    # This small, separately named facade supplies only that entry point on NT 5.0.
-    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/winnt5_bcrypt.def" "EXPORTS\nBCryptGenRandom\n")
-    add_library(winnt5_bcrypt SHARED
-      "${CMAKE_CURRENT_SOURCE_DIR}/minipal/Windows/WinNt5BCrypt.c"
-      "${CMAKE_CURRENT_BINARY_DIR}/winnt5_bcrypt.def")
-    target_link_libraries(winnt5_bcrypt PRIVATE advapi32.lib kernel32.lib)
-    target_link_options(winnt5_bcrypt PRIVATE /NOENTRY /OSVERSION:5.0 /SUBSYSTEM:WINDOWS,5.0)
-    install(TARGETS winnt5_bcrypt DESTINATION . COMPONENT runtime)
+    # This small, separately named facade supplies only that entry point on older NT.
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt.def" "EXPORTS\nBCryptGenRandom\n")
+    add_library(${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt SHARED
+      "${CMAKE_CURRENT_SOURCE_DIR}/minipal/Windows/${CLR_LEGACY_WINDOWS_MODULE}BCrypt.c"
+      "${CMAKE_CURRENT_BINARY_DIR}/${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt.def")
+    target_link_libraries(${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt PRIVATE advapi32.lib kernel32.lib)
+    target_link_options(${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt PRIVATE /NOENTRY /OSVERSION:${CLR_LEGACY_WINDOWS_BASELINE} /SUBSYSTEM:WINDOWS,${CLR_LEGACY_WINDOWS_BASELINE})
+    install(TARGETS ${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt DESTINATION . COMPONENT runtime)
 
-    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/winnt5_ucrt.def"
-      "EXPORTS\nmalloc=WinNt5Malloc\ncalloc=WinNt5Calloc\nrealloc=WinNt5Realloc\nfree=WinNt5Free\n_aligned_malloc=WinNt5AlignedMalloc\n_aligned_realloc=WinNt5AlignedRealloc\n_aligned_free=WinNt5AlignedFree\n")
-    add_library(winnt5_ucrt SHARED
-      "${CMAKE_CURRENT_SOURCE_DIR}/minipal/Windows/WinNt5Ucrt.c"
-      "${CMAKE_CURRENT_BINARY_DIR}/winnt5_ucrt.def")
-    target_link_libraries(winnt5_ucrt PRIVATE ${STATIC_MT_CRT_LIB} ${STATIC_MT_VCRT_LIB}
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${CLR_LEGACY_WINDOWS_PREFIX}_ucrt.def"
+      "EXPORTS\nmalloc=${CLR_LEGACY_WINDOWS_MODULE}Malloc\ncalloc=${CLR_LEGACY_WINDOWS_MODULE}Calloc\nrealloc=${CLR_LEGACY_WINDOWS_MODULE}Realloc\nfree=${CLR_LEGACY_WINDOWS_MODULE}Free\n_aligned_malloc=${CLR_LEGACY_WINDOWS_MODULE}AlignedMalloc\n_aligned_realloc=${CLR_LEGACY_WINDOWS_MODULE}AlignedRealloc\n_aligned_free=${CLR_LEGACY_WINDOWS_MODULE}AlignedFree\n")
+    add_library(${CLR_LEGACY_WINDOWS_PREFIX}_ucrt SHARED
+      "${CMAKE_CURRENT_SOURCE_DIR}/minipal/Windows/${CLR_LEGACY_WINDOWS_MODULE}Ucrt.c"
+      "${CMAKE_CURRENT_BINARY_DIR}/${CLR_LEGACY_WINDOWS_PREFIX}_ucrt.def")
+    target_link_libraries(${CLR_LEGACY_WINDOWS_PREFIX}_ucrt PRIVATE ${STATIC_MT_CRT_LIB} ${STATIC_MT_VCRT_LIB}
       kernel32.lib advapi32.lib ole32.lib oleaut32.lib user32.lib)
-    install(TARGETS winnt5_ucrt DESTINATION . COMPONENT runtime)
+    install(TARGETS ${CLR_LEGACY_WINDOWS_PREFIX}_ucrt DESTINATION . COMPONENT runtime)
   endif()
 endif()
 
 function(target_legacy_windows target)
   if(CLR_LEGACY_WINDOWS_OBJECT)
-    add_dependencies(${target} coreclr_winnt5_compat)
+    add_dependencies(${target} coreclr_${CLR_LEGACY_WINDOWS_PREFIX}_compat)
     set_source_files_properties("${CLR_LEGACY_WINDOWS_OBJECT}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
     target_sources(${target} PRIVATE "${CLR_LEGACY_WINDOWS_OBJECT}")
     target_link_libraries(${target} PRIVATE psapi.lib ws2_32.lib winmm.lib ntdll.lib ole32.lib version.lib)
@@ -80,16 +94,16 @@ function(target_legacy_windows target)
       # The default SYSTEM32-only import search excludes the adjacent runtime DLLs.
       target_link_options(${target} PRIVATE /DEPENDENTLOADFLAG:0)
     elseif(target STREQUAL "coreclr")
-      add_dependencies(${target} winnt5_bcrypt winnt5_ucrt)
+      add_dependencies(${target} ${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt ${CLR_LEGACY_WINDOWS_PREFIX}_ucrt)
       # link.exe resolves these C++ data exports by their undecorated name.
       # LLD requires the aliases explicitly on the supported x86 configuration.
       target_link_options(${target} PRIVATE
         "/ALTERNATENAME:_g_CLREngineMetrics=?g_CLREngineMetrics@@3UtagCLR_ENGINE_METRICS@@A"
         "/ALTERNATENAME:_CLRJitAttachState=?CLRJitAttachState@@3KA")
     endif()
-    # MSVC's linker has a 5.01 floor. LLD permits the actual NT 5.0 baseline.
+    # MSVC's linker has a 5.01 floor. LLD permits these earlier NT baselines.
     if(NOT target STREQUAL "singlefilehost")
-      target_link_options(${target} PRIVATE /OSVERSION:5.0 /SUBSYSTEM:CONSOLE,5.0)
+      target_link_options(${target} PRIVATE /OSVERSION:${CLR_LEGACY_WINDOWS_BASELINE} /SUBSYSTEM:CONSOLE,${CLR_LEGACY_WINDOWS_BASELINE})
     endif()
   endif()
 endfunction()
