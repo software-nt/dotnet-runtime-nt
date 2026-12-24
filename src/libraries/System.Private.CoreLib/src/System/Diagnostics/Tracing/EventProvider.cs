@@ -90,12 +90,18 @@ namespace System.Diagnostics.Tracing
         // we can't call Register in the constructor.
         //
         // Note that EventProvider should ONLY be used by EventSource.
+#if TARGET_WINDOWS
+        // Manifest-based ETW providers require Vista. Managed listeners and
+        // EventPipe remain usable on the older systems in the private port.
+        internal static bool IsEtwAvailable => !LocalAppContextSwitches.IsLegacyWindowsPlatform;
+#endif
+
         internal EventProvider(EventProviderType providerType)
         {
             _eventProvider = providerType switch
             {
 #if TARGET_WINDOWS
-                EventProviderType.ETW => new EtwEventProvider(this),
+                EventProviderType.ETW when IsEtwAvailable => new EtwEventProvider(this),
 #endif
 #if FEATURE_PERFTRACING
                 EventProviderType.EventPipe => new EventPipeEventProvider(this),
@@ -706,7 +712,8 @@ namespace System.Diagnostics.Tracing
             void* data,
             uint dataSize)
         {
-            return ((EtwEventProvider)_eventProvider).SetInformation(eventInfoClass, data, dataSize);
+            return _eventProvider is EtwEventProvider etwProvider ?
+                etwProvider.SetInformation(eventInfoClass, data, dataSize) : Interop.Errors.ERROR_NOT_SUPPORTED;
         }
 #endif
     }

@@ -14,6 +14,7 @@
                       SetConfiguration="Configuration=$(LibrariesConfiguration)"
                       SkipGetTargetFrameworkProperties="true" />
     <ProjectReference Include="$(LibrariesProjectRoot)sfx-src.proj"
+                      Condition="'$(UseRuntimeLibraryProjectReferences)' != 'false'"
                       GlobalPropertiesToRemove="RuntimeIdentifier;TargetFramework"
                       OutputItemType="_NetCoreAppLibrarySourceAssembly"
                       ReferenceOutputAssembly="false"
@@ -58,6 +59,30 @@
           SkipUnchangedFiles="true" />
   </Target>
 
+  <!-- Pre-Vista self-contained apps need the same startup-TLS workers as the
+       versioned host. This packaging option requires matching native inputs for the selected legacy profile. -->
+  <PropertyGroup>
+    <_LegacyWindowsHostFacadePrefix Condition="'$(LegacyWindowsHost)' == 'win_nt4'">winnt4</_LegacyWindowsHostFacadePrefix>
+    <_LegacyWindowsHostFacadePrefix Condition="'$(LegacyWindowsHost)' == 'win_nt5'">winnt5</_LegacyWindowsHostFacadePrefix>
+    <_LegacyWindowsHostFacadePrefix Condition="'$(LegacyWindowsHost)' == 'win_95'">win95</_LegacyWindowsHostFacadePrefix>
+  </PropertyGroup>
+  <ItemGroup Condition="('$(LegacyWindowsHost)' == 'win_nt4' or '$(LegacyWindowsHost)' == 'win_nt5' or '$(LegacyWindowsHost)' == 'win_95') and '$(UsesMuxerHostModel)' == 'true'">
+    <_LegacyWindowsHostWorkers Include="$(DotNetHostBinDir)/dotnet-fxr.exe;$(DotNetHostBinDir)/dotnet-runtime.exe" />
+    <_LegacyWindowsHostFacades Include="$(CoreCLRArtifactsPath)/$(_LegacyWindowsHostFacadePrefix)_bcrypt.dll;$(CoreCLRArtifactsPath)/$(_LegacyWindowsHostFacadePrefix)_ucrt.dll" />
+    <!-- Win95/98 hosts import this helper before any managed code executes. -->
+    <_LegacyWindowsHostFacades Include="$(CoreCLRArtifactsPath)/win95_xmm.dll" Condition="'$(LegacyWindowsHost)' == 'win_95'" />
+    <NativeRuntimeAsset Include="@(_LegacyWindowsHostFacades)" />
+    <!-- Like hostfxr/hostpolicy, these private assets do not belong in the ref pack. -->
+    <PlatformManifestFileEntry Include="@(_LegacyWindowsHostWorkers->'%(Filename)%(Extension)');@(_LegacyWindowsHostFacades->'%(Filename)%(Extension)')" IsNative="true" />
+  </ItemGroup>
+
+  <!-- NT6 uses ordinary dynamic loading and the system CNG implementation. -->
+  <ItemGroup Condition="'$(LegacyWindowsHost)' == 'win_nt6' and '$(UsesMuxerHostModel)' == 'true'">
+    <_LegacyWindowsHostFacades Include="$(CoreCLRArtifactsPath)/winnt6_ucrt.dll" />
+    <NativeRuntimeAsset Include="@(_LegacyWindowsHostFacades)" />
+    <PlatformManifestFileEntry Include="winnt6_ucrt.dll" IsNative="true" />
+  </ItemGroup>
+
   <!-- Include the .NET host components here. -->
   <ItemGroup Condition="'$(UsesMuxerHostModel)' == 'true'">
     <!--
@@ -74,12 +99,24 @@
 
     <_HostFiles Include="$(DotNetHostBinDir)/$(LibPrefix)hostpolicy$(LibSuffix)" />
     <_HostFiles Include="$(DotNetHostBinDir)/$(LibPrefix)hostfxr$(LibSuffix)" PackOnly="true" />
+    <_HostFiles Include="@(_LegacyWindowsHostWorkers)" PackOnly="true" />
     <NativeRuntimeAsset Include="@(_HostFiles)" />
 
     <_HostSymbolFiles Include="@(_HostFiles->'%(RootDir)%(Directory)PDB/%(Filename)$(SymbolsSuffix)')" Condition="'$(TargetOS)' == 'windows'" />
     <_HostSymbolFiles Include="@(_HostFiles->'%(RootDir)%(Directory)%(Filename)%(Extension)$(SymbolsSuffix)')" Condition="'$(TargetOS)' != 'windows'" />
     <_SymbolFilesToPackage Include="@(_HostSymbolFiles->Exists())" IsNative="true" />
   </ItemGroup>
+
+  <Target Name="ValidateLegacyWindowsHostRuntimePack"
+          BeforeTargets="ResolveRuntimeFilesFromLocalBuild"
+          Condition="'$(LegacyWindowsHost)' != ''">
+    <Error Condition="('$(LegacyWindowsHost)' != 'win_nt4' and '$(LegacyWindowsHost)' != 'win_nt5' and '$(LegacyWindowsHost)' != 'win_95' and '$(LegacyWindowsHost)' != 'win_nt6') or '$(TargetOS)' != 'windows' or '$(TargetArchitecture)' != 'x86' or '$(BuildNativeAOTRuntimePack)' == 'true' or '$(UsesMuxerHostModel)' != 'true'"
+           Text="LegacyWindowsHost packaging currently requires win_nt4, win_nt5, win_nt6 or win_95, Windows x86 and the CoreCLR runtime pack." />
+    <Error Condition="'@(_LegacyWindowsHostWorkers)' != '' and !Exists('%(_LegacyWindowsHostWorkers.Identity)')"
+           Text="Build the matching $(LegacyWindowsHost) native hosts before packaging: missing %(_LegacyWindowsHostWorkers.Identity)." />
+    <Error Condition="!Exists('%(_LegacyWindowsHostFacades.Identity)')"
+           Text="Build the matching $(LegacyWindowsHost) CoreCLR before packaging: missing %(_LegacyWindowsHostFacades.Identity)." />
+  </Target>
 
   <Target Name="AddRuntimeFilesToPackage"
           DependsOnTargets="ResolveRuntimeFilesFromLocalBuild">
@@ -94,9 +131,16 @@
 
   <Target Name="AddFrameworkFilesToPackage"
           DependsOnTargets="ResolveProjectReferences;ResolveLibrariesNativeRuntimeFilesFromLocalBuild">
+    <Error Condition="'$(UseRuntimeLibraryProjectReferences)' == 'false' and !Exists('$(LibrariesSharedFrameworkBinArtifactsPath)')"
+           Text="Prebuilt runtime libraries require an existing LibrariesSharedFrameworkBinArtifactsPath directory." />
     <ItemGroup>
       <_NetCoreAppLibraryRuntimeAssembly Include="@(_NetCoreAppLibrarySourceAssembly)"
-                                         Condition="'%(_NetCoreAppLibrarySourceAssembly.Extension)' == '.dll' and '%(_NetCoreAppLibrarySourceAssembly.Filename)' != 'System.Private.CoreLib'" />
+                                         Condition="'$(UseRuntimeLibraryProjectReferences)' != 'false' and '%(_NetCoreAppLibrarySourceAssembly.Extension)' == '.dll' and '%(_NetCoreAppLibrarySourceAssembly.Filename)' != 'System.Private.CoreLib'" />
+      <!-- Prebuilt framework inputs must stay separate from the project output paths.
+           Those paths can contain assemblies whose IL was optimized for another architecture. -->
+      <_NetCoreAppLibraryRuntimeAssembly Include="$(LibrariesSharedFrameworkBinArtifactsPath)*.dll"
+                                         Exclude="$(LibrariesSharedFrameworkBinArtifactsPath)System.Private.CoreLib.dll"
+                                         Condition="'$(UseRuntimeLibraryProjectReferences)' == 'false'" />
       <_NetCoreAppLibraryRuntimeAssemblySymbols Include="@(_NetCoreAppLibraryRuntimeAssembly->'%(RootDir)%(Directory)%(Filename).pdb')" />
       <_NetCoreAppLibraryRuntimeAssemblySymbols Remove="@(_NetCoreAppLibraryRuntimeAssemblySymbols)"
                                                 Condition="!Exists('%(_NetCoreAppLibraryRuntimeAssemblySymbols.Identity)')" />
@@ -107,6 +151,8 @@
         <TargetPath Condition="'%(LibrariesRuntimeFiles.NativeSubDirectory)' != ''">runtimes/$(RuntimeIdentifier)/native/%(LibrariesRuntimeFiles.NativeSubDirectory)%(RecursiveDir)</TargetPath>
       </ReferenceCopyLocalPaths>
     </ItemGroup>
+    <Error Condition="'$(UseRuntimeLibraryProjectReferences)' == 'false' and '@(_NetCoreAppLibraryRuntimeAssembly)' == ''"
+           Text="No prebuilt runtime libraries were found in LibrariesSharedFrameworkBinArtifactsPath." />
   </Target>
 
   <PropertyGroup Condition="'$(IncludeDiaSymReaderNative)' == 'true'">

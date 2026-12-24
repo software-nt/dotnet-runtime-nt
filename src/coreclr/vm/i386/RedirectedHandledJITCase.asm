@@ -10,6 +10,12 @@
 ; This contains thread-redirecting helper routines that are 100% x86 assembly
 
         .586
+IFDEF TARGET_WINDOWS_NT4
+        .xmm
+ENDIF
+IFDEF TARGET_WINDOWS_95
+        .xmm
+ENDIF
         .model  flat
 
         include asmconstants.inc
@@ -18,6 +24,10 @@
         .code
 
 EXTERN _GetCurrentSavedRedirectContext@0:PROC
+IFDEF TARGET_WINDOWS_95
+EXTERN _CoreCLRLegacyUseSoftwareXmmState:DWORD
+ENDIF
+
 
 ;
 ; WARNING!!  These functions immediately ruin thread unwindability.  This is
@@ -33,6 +43,7 @@ EXTERN _GetCurrentSavedRedirectContext@0:PROC
 ; If you edit this macro, make sure you update GetCONTEXTFromRedirectedStubStackFrame.
 ; This function is used by both the personality routine and the debugger to retrieve the original CONTEXT.
 GenerateRedirectedHandledJITCaseStub MACRO reason
+LOCAL NativeXmmCaptureDone, NativeXmmCopyDone
 
 EXTERN ?RedirectedHandledJITCaseFor&reason&@Thread@@CGXXZ:proc
 
@@ -43,6 +54,23 @@ _RedirectedHandledJITCaseFor&reason&_Stub@0 PROC PUBLIC
         push            ebp                     ; save interrupted ebp for stack walk
         mov             ebp, esp
         sub             esp, 4                  ; stack slot to save the CONTEXT *
+IFDEF TARGET_WINDOWS_NT4
+        ; NT4 GetThreadContext leaves the extended area untouched. Save live
+        ; state before a C++ helper can clobber any of the interrupted XMMs.
+        sub             esp, 528
+        and             esp, -16
+        fxsave          [esp]
+ENDIF
+IFDEF TARGET_WINDOWS_95
+        ; Capture before C++ helpers when running on Win98 or NT. Win95 uses
+        ; a separate software register file and must not enter this path.
+        cmp             DWORD PTR [_CoreCLRLegacyUseSoftwareXmmState], 0
+        jne             NativeXmmCaptureDone
+        sub             esp, 528
+        and             esp, -16
+        fxsave          [esp]
+NativeXmmCaptureDone:
+ENDIF
 
         ;
         ; Save a copy of the redirect CONTEXT*.
@@ -52,6 +80,26 @@ _RedirectedHandledJITCaseFor&reason&_Stub@0 PROC PUBLIC
 
         mov             [ebp-4], eax
 .errnz REDIRECTSTUB_EBP_OFFSET_CONTEXT + 4, REDIRECTSTUB_EBP_OFFSET_CONTEXT has changed - update asm stubs
+IFDEF TARGET_WINDOWS_NT4
+        ; The matching C layout assertion is in WinNt4Compat.c.
+        mov             esi, esp
+        lea             edi, [eax + 204]
+        mov             ecx, 128
+        cld
+        rep movsd
+        lea             esp, [ebp-4]
+ENDIF
+IFDEF TARGET_WINDOWS_95
+        cmp             DWORD PTR [_CoreCLRLegacyUseSoftwareXmmState], 0
+        jne             NativeXmmCopyDone
+        mov             esi, esp
+        lea             edi, [eax + 204]
+        mov             ecx, 128
+        cld
+        rep movsd
+        lea             esp, [ebp-4]
+NativeXmmCopyDone:
+ENDIF
 
         ;
         ; Fetch the interrupted eip and save it as our return address.

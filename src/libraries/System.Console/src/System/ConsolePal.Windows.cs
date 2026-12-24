@@ -152,6 +152,16 @@ namespace System
 
         public static void SetConsoleInputEncoding(Encoding enc)
         {
+            if (Environment.OSVersion.Platform == PlatformID.Win32Windows && Console.IsInputRedirected)
+            {
+                // Win95/98 do not implement SetConsoleCP. Redirected input uses
+                // the managed decoder and has no console code page to change.
+                if ((uint)enc.CodePage > ushort.MaxValue)
+                {
+                    throw Win32Marshal.GetExceptionForWin32Error(Interop.Errors.ERROR_INVALID_PARAMETER);
+                }
+                return;
+            }
             if (enc.CodePage != UnicodeCodePage)
             {
                 // SAFETY: To be audited
@@ -172,6 +182,16 @@ namespace System
 
         public static void SetConsoleOutputEncoding(Encoding enc)
         {
+            if (Environment.OSVersion.Platform == PlatformID.Win32Windows && Console.IsOutputRedirected)
+            {
+                // Win95/98 do not implement SetConsoleOutputCP. A redirected byte
+                // stream uses the managed encoder and has no console code page.
+                if ((uint)enc.CodePage > ushort.MaxValue)
+                {
+                    throw Win32Marshal.GetExceptionForWin32Error(Interop.Errors.ERROR_INVALID_PARAMETER);
+                }
+                return;
+            }
             if (enc.CodePage != UnicodeCodePage)
             {
                 // SAFETY: To be audited

@@ -9,6 +9,7 @@
 .text
 .extern __imp__Win95ExceptionHandler
 .extern __imp__Win95Initialize
+.extern _CoreCLRLegacyUseSoftwareXmmState
 .extern __DllMainCRTStartup@12
 .extern _Win95InvokeTlsCallbacks@12
 .safeseh _Win95LocalHandler
@@ -21,6 +22,7 @@ _Win95DllStartup@12:
     pushl %ebp
     movl %esp, %ebp
     calll *__imp__Win95Initialize
+    movl %eax, _CoreCLRLegacyUseSoftwareXmmState
     testl %eax, %eax
     jz plain_entry
     pushl $_Win95LocalHandler
@@ -39,6 +41,11 @@ _Win95DllStartup@12:
     addl $4, %esp
     jmp entry_done
 plain_entry:
+    # Win98 also omits TLS callbacks, but does not need the Win95 SSE frame.
+    pushl 16(%ebp)
+    pushl 12(%ebp)
+    pushl 8(%ebp)
+    calll _Win95InvokeTlsCallbacks@12
     pushl 16(%ebp)
     pushl 12(%ebp)
     pushl 8(%ebp)

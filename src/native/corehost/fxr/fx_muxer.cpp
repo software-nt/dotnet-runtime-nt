@@ -27,6 +27,9 @@
 #include "sdk_resolver.h"
 #include "bundle/info.h"
 #include "install_info.h"
+#ifdef TARGET_WINDOWS_LEGACY_HOST
+#include "legacy_windows_host.h"
+#endif // TARGET_WINDOWS_LEGACY_HOST
 
 namespace
 {
@@ -150,6 +153,13 @@ static int execute_app(
     const int argc,
     const pal::char_t* argv[])
 {
+#ifdef TARGET_WINDOWS_LEGACY_HOST
+    int worker_exit_code;
+    if (legacy_windows_host::prepare_runtime(impl_dll_dir, &worker_exit_code))
+    {
+        return worker_exit_code;
+    }
+#endif // TARGET_WINDOWS_LEGACY_HOST
     {
         std::unique_lock<std::mutex> lock{ g_context_lock };
         g_context_initializing_cv.wait(lock, [] { return !g_context_initializing.load(); });
@@ -1178,6 +1188,13 @@ int fx_muxer_t::handle_cli(
             nullptr/*required_buffer_size*/);
     }
 
+#ifdef TARGET_WINDOWS_LEGACY_HOST
+    // The runtime worker replays the whole CLI, including this info footer.
+    if (legacy_windows_host::runtime_was_relaunched())
+    {
+        return result;
+    }
+#endif // TARGET_WINDOWS_LEGACY_HOST
     if (pal::strcasecmp(_X("--info"), argv[1]) == 0)
     {
         command_line::print_muxer_info(host_info.dotnet_root, resolver.global_file(), result == 0 /*skip_sdk_info_output*/);

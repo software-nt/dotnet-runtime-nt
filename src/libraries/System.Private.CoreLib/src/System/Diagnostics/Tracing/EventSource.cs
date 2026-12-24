@@ -611,10 +611,13 @@ namespace System.Diagnostics.Tracing
                 ref activityId);
 #endif // FEATURE_PERFTRACING
 #if TARGET_WINDOWS
-            // Set the activity id via ETW.
-            Interop.Advapi32.EventActivityIdControl(
-                Interop.Advapi32.ActivityControl.EVENT_ACTIVITY_CTRL_SET_ID,
-                ref activityId);
+            // Set the activity id via ETW when this OS supports it.
+            if (EventProvider.IsEtwAvailable)
+            {
+                Interop.Advapi32.EventActivityIdControl(
+                    Interop.Advapi32.ActivityControl.EVENT_ACTIVITY_CTRL_SET_ID,
+                    ref activityId);
+            }
 #endif // TARGET_WINDOWS
         }
 
@@ -634,14 +637,19 @@ namespace System.Diagnostics.Tracing
                 // errors. Note we can't access m_throwOnWrites because this is a static method.
                 Guid retVal = default;
 #if TARGET_WINDOWS
-                Interop.Advapi32.EventActivityIdControl(
-                    Interop.Advapi32.ActivityControl.EVENT_ACTIVITY_CTRL_GET_ID,
-                    ref retVal);
-#elif FEATURE_PERFTRACING
+                if (EventProvider.IsEtwAvailable)
+                {
+                    Interop.Advapi32.EventActivityIdControl(
+                        Interop.Advapi32.ActivityControl.EVENT_ACTIVITY_CTRL_GET_ID,
+                        ref retVal);
+                    return retVal;
+                }
+#endif // TARGET_WINDOWS
+#if FEATURE_PERFTRACING
                 EventPipeEventProvider.EventActivityIdControl(
                     Interop.Advapi32.ActivityControl.EVENT_ACTIVITY_CTRL_GET_ID,
                     ref retVal);
-#endif // TARGET_WINDOWS
+#endif // FEATURE_PERFTRACING
                 return retVal;
             }
         }
@@ -677,20 +685,24 @@ namespace System.Diagnostics.Tracing
             // We ignore errors to keep with the convention that EventSources do not throw errors.
             // Note we can't access m_throwOnWrites because this is a static method.
 
-#if FEATURE_PERFTRACING && TARGET_WINDOWS
-            EventPipeEventProvider.EventActivityIdControl(
-                Interop.Advapi32.ActivityControl.EVENT_ACTIVITY_CTRL_SET_ID,
-                    ref oldActivityThatWillContinue);
-#elif FEATURE_PERFTRACING
-            EventPipeEventProvider.EventActivityIdControl(
-                Interop.Advapi32.ActivityControl.EVENT_ACTIVITY_CTRL_GET_SET_ID,
-                    ref oldActivityThatWillContinue);
-#endif // FEATURE_PERFTRACING && TARGET_WINDOWS
+#if FEATURE_PERFTRACING
+            Interop.Advapi32.ActivityControl control = Interop.Advapi32.ActivityControl.EVENT_ACTIVITY_CTRL_GET_SET_ID;
+#if TARGET_WINDOWS
+            if (EventProvider.IsEtwAvailable)
+            {
+                control = Interop.Advapi32.ActivityControl.EVENT_ACTIVITY_CTRL_SET_ID;
+            }
+#endif // TARGET_WINDOWS
+            EventPipeEventProvider.EventActivityIdControl(control, ref oldActivityThatWillContinue);
+#endif // FEATURE_PERFTRACING
 
 #if TARGET_WINDOWS
-            Interop.Advapi32.EventActivityIdControl(
-                Interop.Advapi32.ActivityControl.EVENT_ACTIVITY_CTRL_GET_SET_ID,
+            if (EventProvider.IsEtwAvailable)
+            {
+                Interop.Advapi32.EventActivityIdControl(
+                    Interop.Advapi32.ActivityControl.EVENT_ACTIVITY_CTRL_GET_SET_ID,
                     ref oldActivityThatWillContinue);
+            }
 #endif // TARGET_WINDOWS
 
             // We don't call the activityDying callback here because the caller has declared that

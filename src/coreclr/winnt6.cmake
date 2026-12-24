@@ -41,7 +41,9 @@ if(CLR_CMAKE_HOST_ARCH_I386 OR CLR_CMAKE_HOST_ARCH_AMD64)
     "EXPORTS\nmalloc=WinNt5Malloc\ncalloc=WinNt5Calloc\nrealloc=WinNt5Realloc\nfree=WinNt5Free\n_aligned_malloc=WinNt5AlignedMalloc\n_aligned_realloc=WinNt5AlignedRealloc\n_aligned_free=WinNt5AlignedFree\n")
   add_library(winnt6_ucrt SHARED
     "${CMAKE_CURRENT_SOURCE_DIR}/minipal/Windows/WinNt5Ucrt.c"
-    "${CMAKE_CURRENT_BINARY_DIR}/winnt6_ucrt.def")
+    "${CMAKE_CURRENT_BINARY_DIR}/winnt6_ucrt.def"
+    "${CMAKE_CURRENT_SOURCE_DIR}/minipal/Windows/LegacyFacade.rc")
+  target_compile_definitions(winnt6_ucrt PRIVATE FX_VER_INTERNALNAME_STR=winnt6_ucrt.dll)
   target_link_libraries(winnt6_ucrt PRIVATE ${STATIC_MT_CRT_LIB} ${STATIC_MT_VCRT_LIB}
     kernel32.lib advapi32.lib user32.lib)
   install(TARGETS winnt6_ucrt DESTINATION . COMPONENT runtime)

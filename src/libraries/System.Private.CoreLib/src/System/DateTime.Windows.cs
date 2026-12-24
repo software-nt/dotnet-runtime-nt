@@ -15,6 +15,12 @@ namespace System
         private static bool UseLegacyWindowsClock { get; } =
             AppContextConfigHelper.GetBooleanConfig("System.Runtime.UseLegacyWindowsClock", defaultValue: false);
 
+        // Keep the existing explicit clock override, but let automatic compatibility
+        // retain precise time and leap-second handling on Windows 8 and later.
+        private static bool NeedsLegacyWindowsClock => UseLegacyWindowsClock ||
+            (!AppContext.TryGetSwitch("System.Runtime.UseLegacyWindowsClock", out _) &&
+             LocalAppContextSwitches.UseLegacyWindowsCompatibility && !LocalAppContextSwitches.IsWindowsVersionAtLeast(6, 2));
+
         internal static bool SystemSupportsLeapSeconds => LeapSecondCache.s_systemSupportsLeapSeconds;
 
         public static unsafe DateTime UtcNow
@@ -22,7 +28,7 @@ namespace System
             get
             {
                 ulong fileTimeTmp; // mark only the temp local as address-taken
-                if (UseLegacyWindowsClock)
+                if (NeedsLegacyWindowsClock)
                 {
                     Interop.Kernel32.GetSystemTimeAsFileTime((nint)(&fileTimeTmp));
                     return new DateTime(dateData: fileTimeTmp + (FileTimeOffset | KindUtc));
@@ -145,7 +151,7 @@ namespace System
         private static unsafe bool GetSystemSupportsLeapSeconds()
         {
             // Legacy Windows profiles predate system leap-second support.
-            if (UseLegacyWindowsClock)
+            if (NeedsLegacyWindowsClock)
             {
                 return false;
             }
@@ -161,7 +167,7 @@ namespace System
 
         private static unsafe delegate* unmanaged[SuppressGCTransition]<ulong*, void> GetGetSystemTimeAsFileTimeFnPtr()
         {
-            if (UseLegacyWindowsClock)
+            if (NeedsLegacyWindowsClock)
             {
                 return null;
             }

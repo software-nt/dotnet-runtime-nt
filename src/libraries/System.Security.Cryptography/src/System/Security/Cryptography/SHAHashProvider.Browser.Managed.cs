@@ -8,7 +8,7 @@ using static System.Numerics.BitOperations;
 
 namespace System.Security.Cryptography
 {
-    internal sealed class SHAManagedHashProvider : HashProvider
+    internal sealed partial class SHAManagedHashProvider : HashProvider
     {
         private int hashSizeInBytes;
         private SHAManagedImplementationBase impl;
@@ -103,6 +103,7 @@ namespace System.Security.Cryptography
 
         private abstract class SHAManagedImplementationBase
         {
+            public abstract SHAManagedImplementationBase Clone();
             public abstract void Initialize();
             public abstract void HashCore(byte[] partIn, int ibStart, int cbSize);
             public abstract byte[] HashFinal();
@@ -110,10 +111,15 @@ namespace System.Security.Cryptography
 
         private sealed class SHA1ManagedImplementation : SHAManagedImplementationBase
         {
-            // It's ok to use a "non-secret purposes" hashing implementation here, as this is only
-            // used in wasm scenarios, and as of the current release we don't make any security guarantees
-            // about our crypto primitives in wasm environments.
+            // This implementation is for public information, including the opt-in legacy Windows
+            // compiler checksum path. It must not be used to hash private data. Browser builds
+            // likewise do not make security guarantees about their crypto primitives.
             private Sha1ForNonSecretPurposes _state; // mutable struct - don't make readonly
+
+            public override SHAManagedImplementationBase Clone()
+            {
+                return new SHA1ManagedImplementation { _state = _state.Clone() };
+            }
 
             public override void Initialize()
             {
@@ -149,6 +155,15 @@ namespace System.Security.Cryptography
                 _W = new uint[64];
 
                 InitializeState();
+            }
+
+            public override SHAManagedImplementationBase Clone()
+            {
+                var clone = (SHA256ManagedImplementation)MemberwiseClone();
+                clone._buffer = (byte[])_buffer.Clone();
+                clone._stateSHA256 = (uint[])_stateSHA256.Clone();
+                clone._W = (uint[])_W.Clone();
+                return clone;
             }
 
             public override void Initialize()
@@ -469,6 +484,15 @@ namespace System.Security.Cryptography
                 _W = new ulong[80];
 
                 InitializeState();
+            }
+
+            public override SHAManagedImplementationBase Clone()
+            {
+                var clone = (SHA384ManagedImplementation)MemberwiseClone();
+                clone._buffer = (byte[])_buffer.Clone();
+                clone._stateSHA384 = (ulong[])_stateSHA384.Clone();
+                clone._W = (ulong[])_W.Clone();
+                return clone;
             }
 
             public override void Initialize()
@@ -809,6 +833,15 @@ namespace System.Security.Cryptography
                 _W = new ulong[80];
 
                 InitializeState();
+            }
+
+            public override SHAManagedImplementationBase Clone()
+            {
+                var clone = (SHA512ManagedImplementation)MemberwiseClone();
+                clone._buffer = (byte[])_buffer.Clone();
+                clone._stateSHA512 = (ulong[])_stateSHA512.Clone();
+                clone._W = (ulong[])_W.Clone();
+                return clone;
             }
 
             public override void Initialize()

@@ -71,7 +71,7 @@ namespace System.Diagnostics
         [SupportedOSPlatform("maccatalyst")]
         public void Kill()
         {
-            using (SafeProcessHandle handle = GetProcessHandle(Interop.Advapi32.ProcessOptions.PROCESS_TERMINATE | Interop.Advapi32.ProcessOptions.PROCESS_QUERY_LIMITED_INFORMATION, throwIfExited: false))
+            using (SafeProcessHandle handle = GetProcessHandle(Interop.Advapi32.ProcessOptions.PROCESS_TERMINATE | ProcessManager.ProcessQueryAccess, throwIfExited: false))
             {
                 // If the process has exited, the handle is invalid.
                 if (handle.IsInvalid)
@@ -83,7 +83,7 @@ namespace System.Diagnostics
 
         private bool SignalCore(PosixSignal signal)
         {
-            using SafeProcessHandle handle = GetProcessHandle(Interop.Advapi32.ProcessOptions.PROCESS_TERMINATE | Interop.Advapi32.ProcessOptions.PROCESS_QUERY_LIMITED_INFORMATION, throwIfExited: false);
+            using SafeProcessHandle handle = GetProcessHandle(Interop.Advapi32.ProcessOptions.PROCESS_TERMINATE | ProcessManager.ProcessQueryAccess, throwIfExited: false);
             return handle.IsInvalid
                 ? false // If the process has exited, the returned handle is invalid.
                 : handle.Signal(signal);
@@ -178,7 +178,7 @@ namespace System.Diagnostics
         private void UpdateHasExited()
         {
             using (SafeProcessHandle handle = GetProcessHandle(
-                Interop.Advapi32.ProcessOptions.PROCESS_QUERY_LIMITED_INFORMATION | Interop.Advapi32.ProcessOptions.SYNCHRONIZE, false))
+                ProcessManager.ProcessQueryAccess | Interop.Advapi32.ProcessOptions.SYNCHRONIZE, false))
             {
                 if (handle.IsInvalid)
                 {
@@ -772,7 +772,10 @@ namespace System.Diagnostics
                 return false;
             }
 
-            return myStartTime < childStartTime && Id == childParentId;
+            // Pre-Vista creation timestamps can share a clock tick. Keep the
+            // live parent-ID check while accepting equal timestamps there.
+            return Id == childParentId && (myStartTime < childStartTime ||
+                (ProcessManager.ProcessQueryAccess == Interop.Advapi32.ProcessOptions.PROCESS_QUERY_INFORMATION && myStartTime == childStartTime));
         }
 
         /// <summary>
@@ -811,7 +814,7 @@ namespace System.Diagnostics
         private bool TryGetParentProcessId(out int parentProcessId)
         {
             parentProcessId = 0;
-            using (SafeProcessHandle handle = GetProcessHandle(Interop.Advapi32.ProcessOptions.PROCESS_QUERY_LIMITED_INFORMATION, false))
+            using (SafeProcessHandle handle = GetProcessHandle(ProcessManager.ProcessQueryAccess, false))
             {
                 if (handle.IsInvalid)
                 {
@@ -883,17 +886,57 @@ namespace System.Diagnostics
         {
             // The process's structures will be preserved as long as a handle is held pointing to them, even if the process exits or
             // is terminated. A handle is held here to ensure a stable reference to the process during execution.
-            using (SafeProcessHandle handle = GetProcessHandle(Interop.Advapi32.ProcessOptions.PROCESS_QUERY_LIMITED_INFORMATION, throwIfExited: false))
+            using (SafeProcessHandle handle = GetProcessHandle(ProcessManager.ProcessQueryAccess, throwIfExited: false))
             {
                 // If the process has exited, the handle is invalid.
                 if (handle.IsInvalid)
+                {
                     return null;
+                }
 
-                return KillTree(handle, ProcessManager.UseToolhelpSnapshot ? new HashSet<int>() : null);
+                // Retain the complete tree before terminating any process. A child
+                // may exit as soon as its parent dies, hiding surviving descendants
+                // from a later enumeration. Held handles also prevent PID reuse.
+                List<(Process Process, SafeProcessHandle Handle)> processes = GetProcessHandlePairs(static (_, _) => true);
+                try
+                {
+                    var tree = new Dictionary<int, List<(Process Process, SafeProcessHandle Handle)>>();
+                    var pending = new Queue<Process>();
+                    var discovered = new HashSet<int> { Id };
+                    pending.Enqueue(this);
+                    while (pending.TryDequeue(out Process? parent))
+                    {
+                        foreach ((Process Process, SafeProcessHandle Handle) process in processes)
+                        {
+                            if (discovered.Contains(process.Process.Id) || !parent.IsParentOf(process.Process))
+                            {
+                                continue;
+                            }
+                            discovered.Add(process.Process.Id);
+                            if (!tree.TryGetValue(parent.Id, out List<(Process Process, SafeProcessHandle Handle)>? children))
+                            {
+                                children = new List<(Process Process, SafeProcessHandle Handle)>();
+                                tree.Add(parent.Id, children);
+                            }
+                            children.Add(process);
+                            pending.Enqueue(process.Process);
+                        }
+                    }
+
+                    return KillTree(handle, ProcessManager.UseToolhelpSnapshot ? new HashSet<int>() : null, tree);
+                }
+                finally
+                {
+                    foreach ((Process Process, SafeProcessHandle Handle) process in processes)
+                    {
+                        process.Process.Dispose();
+                        process.Handle.Dispose();
+                    }
+                }
             }
         }
 
-        private List<Exception>? KillTree(SafeProcessHandle handle, HashSet<int>? visited)
+        private List<Exception>? KillTree(SafeProcessHandle handle, HashSet<int>? visited, Dictionary<int, List<(Process Process, SafeProcessHandle Handle)>> tree)
         {
             Debug.Assert(!handle.IsInvalid);
             if (visited?.Add(Id) == false)
@@ -915,24 +958,15 @@ namespace System.Diagnostics
                 (exceptions ??= new List<Exception>()).Add(e);
             }
 
-            List<(Process Process, SafeProcessHandle Handle)> children = GetProcessHandlePairs((thisProcess, otherProcess) => thisProcess.IsParentOf(otherProcess));
-            try
+            if (tree.TryGetValue(Id, out List<(Process Process, SafeProcessHandle Handle)>? children))
             {
                 foreach ((Process Process, SafeProcessHandle Handle) child in children)
                 {
-                    List<Exception>? exceptionsFromChild = child.Process.KillTree(child.Handle, visited);
+                    List<Exception>? exceptionsFromChild = child.Process.KillTree(child.Handle, visited, tree);
                     if (exceptionsFromChild != null)
                     {
                         (exceptions ??= new List<Exception>()).AddRange(exceptionsFromChild);
                     }
-                }
-            }
-            finally
-            {
-                foreach ((Process Process, SafeProcessHandle Handle) child in children)
-                {
-                    child.Process.Dispose();
-                    child.Handle.Dispose();
                 }
             }
 
@@ -963,7 +997,7 @@ namespace System.Diagnostics
             {
                 try
                 {
-                    return process.GetProcessHandle(Interop.Advapi32.ProcessOptions.PROCESS_QUERY_LIMITED_INFORMATION, false);
+                    return process.GetProcessHandle(ProcessManager.ProcessQueryAccess, false);
                 }
                 catch (Win32Exception)
                 {

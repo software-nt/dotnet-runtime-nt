@@ -22,6 +22,29 @@ __asm__(".def @feat.00; .scl 3; .type 0; .endef\n.set @feat.00, 1");
 
 #include "WinLegacySystemCompat.inc"
 
+/* Native host C++ time helpers can import the precise clock directly. Keep
+   native precision on newer kernels and use the ordinary clock on Windows 7. */
+typedef void (WINAPI *precise_time_fn)(FILETIME *);
+static INIT_ONCE precise_time_once = INIT_ONCE_STATIC_INIT;
+static precise_time_fn native_precise_time;
+
+static BOOL CALLBACK resolve_precise_time(PINIT_ONCE once, void *parameter, void **context)
+{
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    native_precise_time = (precise_time_fn)GetProcAddress(kernel, "GetSystemTimePreciseAsFileTime");
+    return TRUE;
+}
+
+THUNK(void, GetSystemTimePreciseAsFileTime, 4, (FILETIME *time))
+{
+    InitOnceExecuteOnce(&precise_time_once, resolve_precise_time, NULL, NULL);
+    if (native_precise_time != NULL) {
+        native_precise_time(time);
+    } else {
+        GetSystemTimeAsFileTime(time);
+    }
+}
+
 /* EventSetInformation arrived in Windows 8. ETW provider traits are optional
    on Windows 7, so report unsupported rather than failing EventSource startup.
    NT4/NT5/9x also lack mandatory modern ETW registration APIs; this adapter alone

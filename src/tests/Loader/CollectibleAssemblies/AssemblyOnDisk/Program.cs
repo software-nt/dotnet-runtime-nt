@@ -101,6 +101,45 @@ public class Program
         Assert.Equal(nameof(Program), method.Invoke(null, null));
     }
 
+    public static bool HasWindowsAssemblyFiles =>
+        OperatingSystem.IsWindows() && TestLibrary.Utilities.HasAssemblyFiles;
+
+    [SkipOnCoreClr("This test is not compatible with GC stress.", RuntimeTestModes.AnyGCStress)]
+    [ConditionalTheory(typeof(Program), nameof(HasWindowsAssemblyFiles))]
+    [InlineData(false)]
+    [InlineData(true)]
+    public static void LongAssemblyPath(bool extendedPrefix)
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"LongAssemblyPath-{Guid.NewGuid():N}");
+        string directory = Path.Combine(root, new string('a', 120), new string('b', 120));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string original = typeof(Program).Assembly.Location;
+            string path = Path.Combine(directory, Path.GetFileName(original));
+            Assert.True(path.Length >= 260);
+            File.Copy(original, path);
+            if (extendedPrefix)
+            {
+                path = @"\\?\" + path;
+            }
+            UnloadableAssemblyContext context = UnloadableAssemblyContext.Create();
+            context.RunWithAssemblyLoadContext(loader =>
+            {
+                System.Reflection.Assembly assembly = loader.LoadFromAssemblyPath(path);
+                Assert.Equal(typeof(Program).Assembly.GetName().Name, assembly.GetName().Name);
+                System.Reflection.MethodInfo marker = assembly.GetType(nameof(Program), throwOnError: true)!
+                    .GetMethod(nameof(GetMarker))!;
+                Assert.Equal(nameof(Program), marker.Invoke(null, null));
+            });
+            context.Unload();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     public static bool CanRunParallelFileLoads =>
         TestLibrary.Utilities.HasAssemblyFiles
         && TestLibrary.PlatformDetection.IsNotWindows

@@ -68,7 +68,10 @@ if(NOT CLR_CMAKE_LEGACY_WINDOWS STREQUAL "")
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt.def" "EXPORTS\nBCryptGenRandom\n")
     add_library(${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt SHARED
       "${CMAKE_CURRENT_SOURCE_DIR}/minipal/Windows/${CLR_LEGACY_WINDOWS_MODULE}BCrypt.c"
-      "${CMAKE_CURRENT_BINARY_DIR}/${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt.def")
+      "${CMAKE_CURRENT_BINARY_DIR}/${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt.def"
+      "${CMAKE_CURRENT_SOURCE_DIR}/minipal/Windows/LegacyFacade.rc")
+    target_compile_definitions(${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt PRIVATE
+      FX_VER_INTERNALNAME_STR=${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt.dll)
     target_link_libraries(${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt PRIVATE advapi32.lib kernel32.lib)
     target_link_options(${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt PRIVATE /NOENTRY /OSVERSION:${CLR_LEGACY_WINDOWS_BASELINE} /SUBSYSTEM:WINDOWS,${CLR_LEGACY_WINDOWS_BASELINE})
     install(TARGETS ${CLR_LEGACY_WINDOWS_PREFIX}_bcrypt DESTINATION . COMPONENT runtime)
@@ -77,7 +80,10 @@ if(NOT CLR_CMAKE_LEGACY_WINDOWS STREQUAL "")
       "EXPORTS\nmalloc=${CLR_LEGACY_WINDOWS_MODULE}Malloc\ncalloc=${CLR_LEGACY_WINDOWS_MODULE}Calloc\nrealloc=${CLR_LEGACY_WINDOWS_MODULE}Realloc\nfree=${CLR_LEGACY_WINDOWS_MODULE}Free\n_aligned_malloc=${CLR_LEGACY_WINDOWS_MODULE}AlignedMalloc\n_aligned_realloc=${CLR_LEGACY_WINDOWS_MODULE}AlignedRealloc\n_aligned_free=${CLR_LEGACY_WINDOWS_MODULE}AlignedFree\n")
     add_library(${CLR_LEGACY_WINDOWS_PREFIX}_ucrt SHARED
       "${CMAKE_CURRENT_SOURCE_DIR}/minipal/Windows/${CLR_LEGACY_WINDOWS_MODULE}Ucrt.c"
-      "${CMAKE_CURRENT_BINARY_DIR}/${CLR_LEGACY_WINDOWS_PREFIX}_ucrt.def")
+      "${CMAKE_CURRENT_BINARY_DIR}/${CLR_LEGACY_WINDOWS_PREFIX}_ucrt.def"
+      "${CMAKE_CURRENT_SOURCE_DIR}/minipal/Windows/LegacyFacade.rc")
+    target_compile_definitions(${CLR_LEGACY_WINDOWS_PREFIX}_ucrt PRIVATE
+      FX_VER_INTERNALNAME_STR=${CLR_LEGACY_WINDOWS_PREFIX}_ucrt.dll)
     target_link_libraries(${CLR_LEGACY_WINDOWS_PREFIX}_ucrt PRIVATE ${STATIC_MT_CRT_LIB} ${STATIC_MT_VCRT_LIB}
       kernel32.lib advapi32.lib ole32.lib oleaut32.lib user32.lib)
     install(TARGETS ${CLR_LEGACY_WINDOWS_PREFIX}_ucrt DESTINATION . COMPONENT runtime)

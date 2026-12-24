@@ -5,6 +5,9 @@
 #include "trace.h"
 #include "utils.h"
 #include "fxr_resolver.h"
+#ifdef TARGET_WINDOWS_LEGACY_HOST
+#include "legacy_windows_host.h"
+#endif // TARGET_WINDOWS_LEGACY_HOST
 
 #include <assert.h>
 #include <string.h>
@@ -138,6 +141,14 @@ void hostfxr_resolver_init(hostfxr_resolver_t* resolver, const pal_char_t* app_r
         free(fxr_path);
         resolver->status_code = CoreHostLibMissingFailure;
     }
+#ifdef TARGET_WINDOWS_LEGACY_HOST
+    else if (legacy_windows_host_requires_startup_tls())
+    {
+        resolver->dotnet_root = dotnet_root;
+        resolver->fxr_path = fxr_path;
+        resolver->status_code = Success;
+    }
+#endif // TARGET_WINDOWS_LEGACY_HOST
     else if (pal_load_library(fxr_path, &resolver->hostfxr_dll))
     {
         resolver->dotnet_root = dotnet_root;

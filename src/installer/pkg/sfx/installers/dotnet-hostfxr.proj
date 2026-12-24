@@ -19,10 +19,29 @@
     <CandleVariables Include="AuthoredRegistryKeys;RegKeyNugetVersionValue" Value="true" />
   </ItemGroup>
 
+  <!-- Pre-Vista NT and Win9x hosts need these workers beside the selected hostfxr to
+       establish native static TLS before loading the runtime. -->
+  <ItemGroup Condition="('$(LegacyWindowsHost)' == 'win_nt4' or '$(LegacyWindowsHost)' == 'win_nt5' or '$(LegacyWindowsHost)' == 'win_95')">
+    <_LegacyWindowsHostWorkers Include="$(DotNetHostBinDir)/dotnet-fxr.exe;$(DotNetHostBinDir)/dotnet-runtime.exe" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(LegacyWindowsHost)' == 'win_95'">
+    <_LegacyWindowsHostWorkers Include="$(CoreCLRArtifactsPath)/win95_xmm.dll" />
+  </ItemGroup>
+
+  <Target Name="ValidateLegacyWindowsHostFxr"
+          BeforeTargets="PublishToDisk"
+          Condition="'$(LegacyWindowsHost)' != ''">
+    <Error Condition="('$(LegacyWindowsHost)' != 'win_nt4' and '$(LegacyWindowsHost)' != 'win_nt5' and '$(LegacyWindowsHost)' != 'win_95' and '$(LegacyWindowsHost)' != 'win_nt6') or '$(TargetOS)' != 'windows' or '$(TargetArchitecture)' != 'x86'"
+           Text="LegacyWindowsHost hostfxr publication currently requires win_nt4, win_nt5, win_nt6 or win_95 and Windows x86." />
+    <Error Condition="'@(_LegacyWindowsHostWorkers)' != '' and !Exists('%(_LegacyWindowsHostWorkers.Identity)')"
+           Text="Build the matching $(LegacyWindowsHost) native hosts before publishing: missing %(_LegacyWindowsHostWorkers.Identity)." />
+  </Target>
+
   <Target Name="PublishToDisk">
     <Error Condition="'$(OutputPath)' == ''" Text="Publishing to disk requires the OutputPath to be set to the root of the path to write to." />
 
-    <Copy SourceFiles="$(DotNetHostBinDir)\$(LibPrefix)hostfxr$(LibSuffix)"
+    <Copy SourceFiles="$(DotNetHostBinDir)\$(LibPrefix)hostfxr$(LibSuffix);@(_LegacyWindowsHostWorkers)"
           DestinationFolder="$(OutputPath)/host/fxr/$(Version)" />
   </Target>
 

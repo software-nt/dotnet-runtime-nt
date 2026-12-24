@@ -183,6 +183,9 @@ else ()
 
         target_include_directories(System.IO.Compression.Native PUBLIC ${BROTLI_INCLUDE_DIRS})
         target_link_libraries(System.IO.Compression.Native PUBLIC ${BROTLI_LIBRARIES})
+        if (CLR_CMAKE_LEGACY_WINDOWS_LIBS STREQUAL "win_nt4" OR CLR_CMAKE_LEGACY_WINDOWS_LIBS STREQUAL "win_nt5" OR CLR_CMAKE_LEGACY_WINDOWS_LIBS STREQUAL "win_95")
+            target_legacy_windows_library(System.IO.Compression.Native)
+        endif ()
     endif ()
 
     if (NOT GEN_SHARED_LIB AND NOT CLR_CMAKE_TARGET_APPLE_MOBILE AND NOT CLR_CMAKE_TARGET_ANDROID)

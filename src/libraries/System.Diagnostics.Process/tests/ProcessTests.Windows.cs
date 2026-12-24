@@ -17,6 +17,25 @@ namespace System.Diagnostics.Tests
 {
     public partial class ProcessTests
     {
+        [ConditionalTheory(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Win9xToolhelpSwitch_PreservesNtProcessEnumeration(bool enabled)
+        {
+            RemoteExecutor.Invoke(static value =>
+            {
+                AppContext.SetSwitch("System.Diagnostics.Process.UseToolhelpSnapshot", bool.Parse(value));
+
+                // The idle process exercises enumeration rather than OpenProcess.
+                // NT4 does not provide CreateToolhelp32Snapshot at all.
+                using Process idle = Process.GetProcessById(0);
+                Assert.Equal(0, idle.Id);
+
+                using Process current = Process.GetCurrentProcess();
+                Assert.NotEqual(ThreadState.Unknown, current.Threads[0].ThreadState);
+            }, enabled.ToString()).Dispose();
+        }
+
         private static bool IsNotNanoServerNotServerCoreAndRemoteExecutorSupported =>
             PlatformDetection.IsNotWindowsNanoServer &&
             PlatformDetection.IsNotWindowsServerCore &&
@@ -209,6 +228,52 @@ namespace System.Diagnostics.Tests
             finally
             {
                 AppDomain.CurrentDomain.FirstChanceException -= handler;
+            }
+        }
+
+        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
+        public void Kill_EntireProcessTree_IntermediateExitsWhenParentDies()
+        {
+            RemoteInvokeOptions options = new() { CheckExitCode = false };
+            options.StartInfo.RedirectStandardOutput = true;
+            using RemoteInvokeHandle parent = RemoteExecutor.Invoke(() =>
+            {
+                using Process child = CreateProcess(parentId =>
+                {
+                    using Process grandchild = CreateProcessLong();
+                    grandchild.Start();
+                    Console.WriteLine(grandchild.Id);
+
+                    using Process parentProcess = Process.GetProcessById(int.Parse(parentId));
+                    parentProcess.WaitForExit();
+                    // Model a worker which shuts down immediately with its parent.
+                    Environment.Exit(RemoteExecutor.SuccessExitCode);
+                    return RemoteExecutor.SuccessExitCode;
+                }, Environment.ProcessId.ToString());
+                child.StartInfo.RedirectStandardOutput = true;
+                child.Start();
+                Console.WriteLine(child.StandardOutput.ReadLine());
+                Thread.Sleep(Timeout.Infinite);
+            }, options);
+
+            int grandchildId = int.Parse(parent.Process.StandardOutput.ReadLine()!);
+            using Process grandchild = Process.GetProcessById(grandchildId);
+            try
+            {
+                parent.Process.Kill(entireProcessTree: true);
+                Assert.True(parent.Process.WaitForExit(Helpers.PassingTestTimeoutMilliseconds));
+                Assert.True(grandchild.WaitForExit(Helpers.PassingTestTimeoutMilliseconds));
+            }
+            finally
+            {
+                if (!parent.Process.HasExited)
+                {
+                    parent.Process.Kill();
+                }
+                if (!grandchild.HasExited)
+                {
+                    grandchild.Kill();
+                }
             }
         }
 

@@ -13,6 +13,10 @@ namespace System.Globalization
         private static partial class Settings
         {
             internal static bool Invariant { get; } = AppContextConfigHelper.GetBooleanConfig("System.Globalization.Invariant", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT");
+            // Pre-Vista NLS lacks the APIs needed by modern culture data. Preserve
+            // explicit settings, and use native globalization on newer systems.
+            internal static bool LegacyInvariant { get; } = LocalAppContextSwitches.IsLegacyWindowsPlatform &&
+                AppContextConfigHelper.GetBooleanConfig("System.Globalization.Invariant", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", defaultValue: true);
 #if TARGET_MACCATALYST || TARGET_IOS || TARGET_TVOS
             internal static bool Hybrid { get; } = true;
 #endif
@@ -22,7 +26,7 @@ namespace System.Globalization
         // Note: Invariant=true and Invariant=false are substituted at different levels in the ILLink.Substitutions file.
         // This allows for the whole Settings nested class to be trimmed when Invariant=true, and allows for the Settings
         // static cctor (on Unix) to be preserved when Invariant=false.
-        internal static bool Invariant => Settings.Invariant;
+        internal static bool Invariant => Settings.Invariant || Settings.LegacyInvariant;
 
         // same as GlobalizationMode.Invariant but doesn't trigger ICU load in GlobalizationMode.Settings.cctor
         // during runtime startup on Browser platform
@@ -33,7 +37,7 @@ namespace System.Globalization
 #if TARGET_BROWSER
                 return AppContextConfigHelper.GetBooleanConfig("System.Globalization.Invariant", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT");
 #else
-                return Settings.Invariant;
+                return Invariant;
 #endif
             }
         }

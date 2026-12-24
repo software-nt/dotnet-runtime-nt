@@ -92,7 +92,9 @@ static bool UsesImplicitlyExecutableMappings()
     DWORD version = GetVersion();
     #pragma warning(pop)
     DWORD ntVersion = version & 0x8000ffffu;
-    return ntVersion == 4 || ntVersion == 5 || ntVersion == 0x80000004u;
+    // The Win9x minor version is 0 for 95, 10 for 98 and 90 for ME.
+    // All lack explicit executable mapping protections; retain the major check.
+    return ntVersion == 4 || ntVersion == 5 || (ntVersion & 0x800000ffu) == 0x80000004u;
 }
 #endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_NT5 || TARGET_WINDOWS_95
 

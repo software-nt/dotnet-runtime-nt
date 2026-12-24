@@ -31,6 +31,9 @@ list(APPEND SOURCES ${HEADERS})
 add_executable(apphost ${SOURCES} ${RESOURCES})
 
 target_link_libraries(apphost PRIVATE fxr_resolver)
+if(CLR_CMAKE_LEGACY_WINDOWS_HOST STREQUAL "win_95" OR CLR_CMAKE_LEGACY_WINDOWS_HOST STREQUAL "win_nt4" OR CLR_CMAKE_LEGACY_WINDOWS_HOST STREQUAL "win_nt5")
+    target_link_libraries(apphost PRIVATE hostmisc)
+endif()
 
 if(CLR_CMAKE_TARGET_WIN32)
     target_link_libraries(apphost PRIVATE hostmisc_c minipal_objects shell32)

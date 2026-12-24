@@ -6,6 +6,8 @@
 #include <inttypes.h>
 #include <assert.h>
 #include <malloc.h>
+#include <string.h>
+#include <wchar.h>
 #include "minipal.h"
 
 VMToOSInterface::MemoryMapHandle VMToOSInterface::OpenFile(const char16_t* path, bool executable)
@@ -22,13 +24,83 @@ VMToOSInterface::MemoryMapHandle VMToOSInterface::OpenFile(const char16_t* path,
     }
     #pragma warning(pop)
 #endif
-    return CreateFileW(reinterpret_cast<LPCWSTR>(path),
-        access,
-        FILE_SHARE_READ | FILE_SHARE_DELETE,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL,
-        nullptr);
+    LPCWSTR name = reinterpret_cast<LPCWSTR>(path);
+    HANDLE file = CreateFileW(name, access, FILE_SHARE_READ | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE || name == nullptr)
+    {
+        return file;
+    }
+
+    DWORD error = GetLastError();
+    size_t length = wcslen(name);
+    bool devicePath = length >= 4 && name[0] == L'\\' && name[1] == L'\\' &&
+        (name[2] == L'?' || name[2] == L'.') && name[3] == L'\\';
+    bool absolutePath = (length >= 3 && name[1] == L':' && (name[2] == L'\\' || name[2] == L'/')) ||
+        (length >= 2 && name[0] == L'\\' && name[1] == L'\\');
+    if (devicePath || (absolutePath && length < MAX_PATH))
+    {
+        SetLastError(error);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    // The native file API still needs a device prefix when the OS or hosting
+    // executable does not opt into long paths. Normalize before adding it so
+    // relative paths, directory separators and dot segments retain Win32 meaning.
+    DWORD capacity = GetFullPathNameW(name, 0, nullptr, nullptr);
+    if (capacity == 0)
+    {
+        return INVALID_HANDLE_VALUE;
+    }
+    if (length < MAX_PATH && capacity <= MAX_PATH)
+    {
+        SetLastError(error);
+        return INVALID_HANDLE_VALUE;
+    }
+    if (capacity > 32767)
+    {
+        SetLastError(ERROR_FILENAME_EXCED_RANGE);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    HANDLE heap = GetProcessHeap();
+    WCHAR* buffer = static_cast<WCHAR*>(HeapAlloc(heap, 0, (static_cast<SIZE_T>(capacity) + 8) * sizeof(WCHAR)));
+    if (buffer == nullptr)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return INVALID_HANDLE_VALUE;
+    }
+    WCHAR* fullPath = buffer + 8;
+    DWORD written = GetFullPathNameW(name, capacity, fullPath, nullptr);
+    if (written == 0 || written >= capacity)
+    {
+        error = written == 0 ? GetLastError() : ERROR_INSUFFICIENT_BUFFER;
+    }
+    else
+    {
+        LPCWSTR extendedPath = fullPath;
+        if (!(written >= 4 && fullPath[0] == L'\\' && fullPath[1] == L'\\' &&
+            (fullPath[2] == L'?' || fullPath[2] == L'.') && fullPath[3] == L'\\'))
+        {
+            if (fullPath[0] == L'\\' && fullPath[1] == L'\\')
+            {
+                // Replace the two leading UNC separators with \\?\UNC\.
+                memcpy(buffer + 2, L"\\\\?\\UNC\\", 8 * sizeof(WCHAR));
+                extendedPath = buffer + 2;
+            }
+            else
+            {
+                memcpy(buffer + 4, L"\\\\?\\", 4 * sizeof(WCHAR));
+                extendedPath = buffer + 4;
+            }
+        }
+        file = CreateFileW(extendedPath, access, FILE_SHARE_READ | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        error = GetLastError();
+    }
+    HeapFree(heap, 0, buffer);
+    SetLastError(error);
+    return file;
 }
 
 bool VMToOSInterface::CloseFile(MemoryMapHandle fileHandle)

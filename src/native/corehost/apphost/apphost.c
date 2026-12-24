@@ -8,6 +8,9 @@
 #include "apphost_hostfxr_resolver.h"
 #include "error_codes.h"
 #include "hostfxr.h"
+#if defined(TARGET_WINDOWS_LEGACY_HOST) && !defined(FEATURE_STATIC_HOST)
+#include "legacy_windows_host.h"
+#endif // TARGET_WINDOWS_LEGACY_HOST && !FEATURE_STATIC_HOST
 
 #if defined(_WIN32)
 #include "apphost.windows.h"
@@ -152,6 +155,7 @@ static void propagate_error_writer_cleanup(propagate_error_writer_state_t* state
     }
 }
 
+
 static int exe_start(const int argc, const pal_char_t* argv[])
 {
 #if defined(FEATURE_STATIC_HOST)
@@ -256,92 +260,102 @@ static int exe_start(const int argc, const pal_char_t* argv[])
         return rc;
     }
 
-    if (is_bundle)
+#if defined(TARGET_WINDOWS_LEGACY_HOST) && !defined(FEATURE_STATIC_HOST)
+    if (legacy_windows_host_requires_startup_tls())
     {
-        hostfxr_main_bundle_startupinfo_fn hostfxr_main_bundle_startupinfo = hostfxr_resolver_resolve_main_bundle_startupinfo(&fxr);
-        if (hostfxr_main_bundle_startupinfo != NULL)
-        {
-            const pal_char_t* host_path_cstr = host_path;
-            const pal_char_t* dotnet_root_cstr = fxr.dotnet_root != NULL && fxr.dotnet_root[0] != _X('\0') ? fxr.dotnet_root : NULL;
-            const pal_char_t* app_path_cstr = app_path[0] != _X('\0') ? app_path : NULL;
-            int64_t bundle_header_offset = bundle_marker_header_offset();
-
-            trace_info(_X("Invoking fx resolver [%s] hostfxr_main_bundle_startupinfo"), fxr.fxr_path);
-            trace_info(_X("Host path: [%s]"), host_path);
-            trace_info(_X("Dotnet path: [%s]"), fxr.dotnet_root != NULL ? fxr.dotnet_root : _X(""));
-            trace_info(_X("App path: [%s]"), app_path);
-            trace_info(_X("Bundle Header Offset: [%" PRId64 "]"), bundle_header_offset);
-
-            hostfxr_set_error_writer_fn set_error_writer = hostfxr_resolver_resolve_set_error_writer(&fxr);
-            propagate_error_writer_state_t propagate_state;
-            propagate_error_writer_init(&propagate_state, set_error_writer);
-            rc = hostfxr_main_bundle_startupinfo(argc, argv, host_path_cstr, dotnet_root_cstr, app_path_cstr, bundle_header_offset);
-            propagate_error_writer_cleanup(&propagate_state);
-        }
-        else
-        {
-            trace_error(_X("The required library %s does not support single-file apps."), fxr.fxr_path);
-            report_outdated_framework_error(fxr.dotnet_root != NULL ? fxr.dotnet_root : _X(""), host_path);
-            rc = FrameworkMissingFailure;
-        }
+        rc = legacy_windows_apphost_start(argc, argv, host_path, fxr.dotnet_root,
+            app_path, fxr.fxr_path, is_bundle ? bundle_marker_header_offset() : 0);
     }
     else
+#endif // TARGET_WINDOWS_LEGACY_HOST && !FEATURE_STATIC_HOST
     {
-        hostfxr_main_startupinfo_fn hostfxr_main_startupinfo = hostfxr_resolver_resolve_main_startupinfo(&fxr);
-        if (hostfxr_main_startupinfo != NULL)
+        if (is_bundle)
         {
-            const pal_char_t* host_path_cstr = host_path;
-            const pal_char_t* dotnet_root_cstr = fxr.dotnet_root != NULL && fxr.dotnet_root[0] != _X('\0') ? fxr.dotnet_root : NULL;
-            const pal_char_t* app_path_cstr = app_path[0] != _X('\0') ? app_path : NULL;
-
-            trace_info(_X("Invoking fx resolver [%s] hostfxr_main_startupinfo"), fxr.fxr_path);
-            trace_info(_X("Host path: [%s]"), host_path);
-            trace_info(_X("Dotnet path: [%s]"), fxr.dotnet_root != NULL ? fxr.dotnet_root : _X(""));
-            trace_info(_X("App path: [%s]"), app_path);
-
-            hostfxr_set_error_writer_fn set_error_writer = hostfxr_resolver_resolve_set_error_writer(&fxr);
-            propagate_error_writer_state_t propagate_state;
-            propagate_error_writer_init(&propagate_state, set_error_writer);
-
-            rc = hostfxr_main_startupinfo(argc, argv, host_path_cstr, dotnet_root_cstr, app_path_cstr);
-
-            if (trace_get_error_writer() != NULL && rc == (int)FrameworkMissingFailure && set_error_writer == NULL)
+            hostfxr_main_bundle_startupinfo_fn hostfxr_main_bundle_startupinfo = hostfxr_resolver_resolve_main_bundle_startupinfo(&fxr);
+            if (hostfxr_main_bundle_startupinfo != NULL)
             {
-                report_outdated_framework_error(fxr.dotnet_root != NULL ? fxr.dotnet_root : _X(""), host_path);
-            }
+                const pal_char_t* host_path_cstr = host_path;
+                const pal_char_t* dotnet_root_cstr = fxr.dotnet_root != NULL && fxr.dotnet_root[0] != _X('\0') ? fxr.dotnet_root : NULL;
+                const pal_char_t* app_path_cstr = app_path[0] != _X('\0') ? app_path : NULL;
+                int64_t bundle_header_offset = bundle_marker_header_offset();
 
-            propagate_error_writer_cleanup(&propagate_state);
-        }
-#if !defined(FEATURE_STATIC_HOST)
-        else
-        {
-            if (requires_hostfxr_startupinfo_interface)
-            {
-                trace_error(_X("The required library %s does not support relative app dll paths."), fxr.fxr_path);
-                rc = CoreHostEntryPointFailure;
+                trace_info(_X("Invoking fx resolver [%s] hostfxr_main_bundle_startupinfo"), fxr.fxr_path);
+                trace_info(_X("Host path: [%s]"), host_path);
+                trace_info(_X("Dotnet path: [%s]"), fxr.dotnet_root != NULL ? fxr.dotnet_root : _X(""));
+                trace_info(_X("App path: [%s]"), app_path);
+                trace_info(_X("Bundle Header Offset: [%" PRId64 "]"), bundle_header_offset);
+
+                hostfxr_set_error_writer_fn set_error_writer = hostfxr_resolver_resolve_set_error_writer(&fxr);
+                propagate_error_writer_state_t propagate_state;
+                propagate_error_writer_init(&propagate_state, set_error_writer);
+                rc = hostfxr_main_bundle_startupinfo(argc, argv, host_path_cstr, dotnet_root_cstr, app_path_cstr, bundle_header_offset);
+                propagate_error_writer_cleanup(&propagate_state);
             }
             else
             {
-                trace_info(_X("Invoking fx resolver [%s] v1"), fxr.fxr_path);
+                trace_error(_X("The required library %s does not support single-file apps."), fxr.fxr_path);
+                report_outdated_framework_error(fxr.dotnet_root != NULL ? fxr.dotnet_root : _X(""), host_path);
+                rc = FrameworkMissingFailure;
+            }
+        }
+        else
+        {
+            hostfxr_main_startupinfo_fn hostfxr_main_startupinfo = hostfxr_resolver_resolve_main_startupinfo(&fxr);
+            if (hostfxr_main_startupinfo != NULL)
+            {
+                const pal_char_t* host_path_cstr = host_path;
+                const pal_char_t* dotnet_root_cstr = fxr.dotnet_root != NULL && fxr.dotnet_root[0] != _X('\0') ? fxr.dotnet_root : NULL;
+                const pal_char_t* app_path_cstr = app_path[0] != _X('\0') ? app_path : NULL;
 
-                // Previous corehost trace messages must be printed before calling trace::setup in hostfxr
-                trace_flush();
+                trace_info(_X("Invoking fx resolver [%s] hostfxr_main_startupinfo"), fxr.fxr_path);
+                trace_info(_X("Host path: [%s]"), host_path);
+                trace_info(_X("Dotnet path: [%s]"), fxr.dotnet_root != NULL ? fxr.dotnet_root : _X(""));
+                trace_info(_X("App path: [%s]"), app_path);
 
-                hostfxr_main_fn main_fn_v1 = hostfxr_resolver_resolve_main_v1(&fxr);
-                if (main_fn_v1 != NULL)
+                hostfxr_set_error_writer_fn set_error_writer = hostfxr_resolver_resolve_set_error_writer(&fxr);
+                propagate_error_writer_state_t propagate_state;
+                propagate_error_writer_init(&propagate_state, set_error_writer);
+
+                rc = hostfxr_main_startupinfo(argc, argv, host_path_cstr, dotnet_root_cstr, app_path_cstr);
+
+                if (trace_get_error_writer() != NULL && rc == (int)FrameworkMissingFailure && set_error_writer == NULL)
                 {
-                    rc = main_fn_v1(argc, argv);
+                    report_outdated_framework_error(fxr.dotnet_root != NULL ? fxr.dotnet_root : _X(""), host_path);
+                }
+
+                propagate_error_writer_cleanup(&propagate_state);
+            }
+    #if !defined(FEATURE_STATIC_HOST)
+            else
+            {
+                if (requires_hostfxr_startupinfo_interface)
+                {
+                    trace_error(_X("The required library %s does not support relative app dll paths."), fxr.fxr_path);
+                    rc = CoreHostEntryPointFailure;
                 }
                 else
                 {
-                    trace_error(_X("The required library %s does not contain the expected entry point."), fxr.fxr_path);
-                    rc = CoreHostEntryPointFailure;
+                    trace_info(_X("Invoking fx resolver [%s] v1"), fxr.fxr_path);
+
+                    // Previous corehost trace messages must be printed before calling trace::setup in hostfxr
+                    trace_flush();
+
+                    hostfxr_main_fn main_fn_v1 = hostfxr_resolver_resolve_main_v1(&fxr);
+                    if (main_fn_v1 != NULL)
+                    {
+                        rc = main_fn_v1(argc, argv);
+                    }
+                    else
+                    {
+                        trace_error(_X("The required library %s does not contain the expected entry point."), fxr.fxr_path);
+                        rc = CoreHostEntryPointFailure;
+                    }
                 }
             }
+    #endif // !defined(FEATURE_STATIC_HOST)
         }
-#endif // !defined(FEATURE_STATIC_HOST)
-    }
 
+    }
     hostfxr_resolver_cleanup(&fxr);
     free(app_root);
     free(app_path);

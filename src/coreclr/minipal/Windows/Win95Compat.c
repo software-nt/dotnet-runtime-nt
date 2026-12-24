@@ -4,7 +4,13 @@
 #define WIN95_NATIVE_AOT
 #define WIN9X_CORECLR
 #include "../../nativeaot/BuildIntegration/Win9xCompat.c"
+#include <winternl.h>
 extern void __cdecl Win95CopyXmmState(CONTEXT *context);
+
+// Set before CRT startup by this DLL's entry point. Win95 emulates XMM state;
+// Win98 and NT hosts use the native register file during GC redirection.
+BOOL CoreCLRLegacyUseSoftwareXmmState;
+
 
 THUNK(HMODULE, LoadLibraryW, 4, (const WCHAR *name))
 {
@@ -58,8 +64,14 @@ THUNK(BOOL, CopyContext, 12, (CONTEXT *to, DWORD flags, CONTEXT *from))
     if (native != NULL) {
         return native(to, flags, from);
     }
-    *to = *from;
-    to->ContextFlags = flags;
+    // Win95's OS exception context ends before ExtendedRegisters. Copying the
+    // modern structure over it corrupts adjacent SEH records during GC resume.
+    // Initialized full contexts can still copy their available extended area.
+    DWORD copied_flags = flags & to->ContextFlags & from->ContextFlags;
+    size_t size = (copied_flags & CONTEXT_EXTENDED_REGISTERS) == CONTEXT_EXTENDED_REGISTERS
+        ? sizeof(*to) : offsetof(CONTEXT, ExtendedRegisters);
+    memcpy(to, from, size);
+    to->ContextFlags = copied_flags;
     return TRUE;
 }
 
@@ -394,14 +406,37 @@ THUNK(HRESULT, WerRegisterRuntimeExceptionModule, 8, (const WCHAR *module, void 
 
 THUNK(ULONG, EventRegister, 16, (const GUID *provider, void *callback, void *context, ULONGLONG *handle))
 {
+    typedef ULONG (WINAPI *native_fn)(const GUID *, void *, void *, ULONGLONG *);
+    native_fn native = (native_fn)GetProcAddress(GetModuleHandleA("advapi32.dll"), "EventRegister");
+    if (native != NULL) {
+        return native(provider, callback, context, handle);
+    }
     if (handle != NULL) {
         *handle = 0;
     }
     return ERROR_NOT_SUPPORTED;
 }
-THUNK(ULONG, EventWrite, 20, (ULONGLONG handle, const void *descriptor, ULONG count, const void *data)) { return ERROR_NOT_SUPPORTED; }
+THUNK(ULONG, EventWrite, 20, (ULONGLONG handle, const void *descriptor, ULONG count, const void *data))
+{
+    typedef ULONG (WINAPI *native_fn)(ULONGLONG, const void *, ULONG, const void *);
+    native_fn native = (native_fn)GetProcAddress(GetModuleHandleA("advapi32.dll"), "EventWrite");
+    return native != NULL ? native(handle, descriptor, count, data) : ERROR_NOT_SUPPORTED;
+}
 THUNK(ULONG, EventWriteTransfer, 28, (ULONGLONG handle, const void *descriptor, const GUID *activity,
-    const GUID *related, ULONG count, const void *data)) { return ERROR_NOT_SUPPORTED; }
+    const GUID *related, ULONG count, const void *data))
+{
+    typedef ULONG (WINAPI *native_fn)(ULONGLONG, const void *, const GUID *, const GUID *, ULONG, const void *);
+    native_fn native = (native_fn)GetProcAddress(GetModuleHandleA("advapi32.dll"), "EventWriteTransfer");
+    return native != NULL ? native(handle, descriptor, activity, related, count, data) : ERROR_NOT_SUPPORTED;
+}
+// EventSetInformation is optional even on Windows 7. ETW registration and
+// ordinary writes still work when extended provider information is unsupported.
+THUNK(ULONG, EventSetInformation, 20, (ULONGLONG handle, ULONG info_class, void *data, ULONG size))
+{
+    typedef ULONG (WINAPI *native_fn)(ULONGLONG, ULONG, void *, ULONG);
+    native_fn native = (native_fn)GetProcAddress(GetModuleHandleA("advapi32.dll"), "EventSetInformation");
+    return native != NULL ? native(handle, info_class, data, size) : ERROR_NOT_SUPPORTED;
+}
 
 THUNK(DWORD, GetFileVersionInfoSizeExW, 12, (DWORD flags, const WCHAR *path, DWORD *handle))
 {
@@ -615,8 +650,46 @@ THUNK(DWORD, GetProcessId, 4, (HANDLE process))
     fn native = (fn)kernel_proc("GetProcessId");
     if (native != NULL) { return native(process); }
     if (process == GetCurrentProcess()) { return GetCurrentProcessId(); }
+    // NT4 and Windows 2000 lack GetProcessId. Their native process query also
+    // lets the Win9x host validate its inherited parent handle on these systems.
+    if (!is_win9x()) {
+        typedef NTSTATUS (NTAPI *query_process_fn)(HANDLE, PROCESSINFOCLASS, void *, ULONG, ULONG *);
+        typedef ULONG (NTAPI *status_error_fn)(NTSTATUS);
+        HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+        query_process_fn query = (query_process_fn)GetProcAddress(ntdll, "NtQueryInformationProcess");
+        status_error_fn status_error = (status_error_fn)GetProcAddress(ntdll, "RtlNtStatusToDosError");
+        if (query != NULL && status_error != NULL) {
+            PROCESS_BASIC_INFORMATION info;
+            NTSTATUS status = query(process, ProcessBasicInformation, &info, sizeof(info), NULL);
+            if (status < 0) {
+                SetLastError(status_error(status));
+                return 0;
+            }
+            return (DWORD)info.UniqueProcessId;
+        }
+    }
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return 0;
+}
+
+// Explicit managed loader calls need a real restricted-load result. Keep this
+// separate from the CLR's internal loader, which owns its NT fallback sequence.
+static HMODULE WINAPI managed_load_library_ex_w(const WCHAR *name, HANDLE file, DWORD flags)
+{
+    if (!is_win9x() && (flags & ~0xffu) && kernel_proc("AddDllDirectory") == NULL) {
+        char resident_path[MAX_PATH];
+        if (flags == LOAD_LIBRARY_SEARCH_SYSTEM32 && file == NULL && resident_system_library_path(name, resident_path)) {
+            WCHAR path[MAX_PATH];
+            DWORD length = GetModuleFileNameW(GetModuleHandleW(name), path, MAX_PATH);
+            if (length != 0 && length < MAX_PATH) {
+                // Take a reference through the resident module's actual Unicode path.
+                return compat_LoadLibraryExW(path, NULL, 0);
+            }
+        }
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return NULL;
+    }
+    return compat_LoadLibraryExW(name, file, flags);
 }
 
 FARPROC WINAPI CoreCLRLegacyGetProcAddress(HMODULE module, const char *name)
@@ -631,7 +704,8 @@ FARPROC WINAPI CoreCLRLegacyGetProcAddress(HMODULE module, const char *name)
 
 #define LEGACY_ENTRY(function) if (strcmp(name, #function) == 0) { SetLastError(error); return (FARPROC)compat_##function; }
     if (is_win9x() && (module == kernel || module == GetModuleHandleA("ole32.dll") ||
-        module == GetModuleHandleA("advapi32.dll") || module == GetModuleHandleA("version.dll"))) {
+        module == GetModuleHandleA("advapi32.dll") || module == GetModuleHandleA("version.dll") ||
+        module == GetModuleHandleA("ws2_32.dll"))) {
         char symbol[160] = "Win95Compat_";
         size_t length = strlen(name);
         if (length < sizeof(symbol) - sizeof("Win95Compat_")) {
@@ -658,12 +732,18 @@ FARPROC WINAPI CoreCLRLegacyGetProcAddress(HMODULE module, const char *name)
         LEGACY_ENTRY(WriteFile)
         // Windows 95 also needs its trailing-slash normalization on the existing API.
         LEGACY_ENTRY(GetFullPathNameW)
-        // These existing exports accept fewer flags or info classes on old NT.
-        if (GetProcAddress(kernel, "FlsAlloc") == NULL) {
-            LEGACY_ENTRY(FindFirstFileExW)
-            LEGACY_ENTRY(LoadLibraryExW)
+        // FLS availability does not imply support for basic find information
+        // (notably on XP x64). The wrapper preserves native calls where supported.
+        LEGACY_ENTRY(FindFirstFileExW)
+        // FLS is present on XP x64, before the DLL-search flags. Scope the
+        // restricted-load adapter to explicit managed calls, not the CLR loader.
+        if (strcmp(name, "LoadLibraryExW") == 0) {
+            SetLastError(error);
+            return (FARPROC)managed_load_library_ex_w;
         }
         if (result == NULL) {
+            // The 9x profile also runs on NT4, which has no native long-path-name API.
+            LEGACY_ENTRY(GetLongPathNameW)
             LEGACY_ENTRY(QueryUnbiasedInterruptTime)
             LEGACY_ENTRY(GetCurrentProcessorNumberEx)
             LEGACY_ENTRY(GetMaximumProcessorGroupCount)
@@ -705,6 +785,14 @@ FARPROC WINAPI CoreCLRLegacyGetProcAddress(HMODULE module, const char *name)
             LEGACY_ENTRY(GetLocaleInfoEx)
             LEGACY_ENTRY(LCMapStringEx)
         }
+    } else if (module != NULL && module == GetModuleHandleA("ws2_32.dll") &&
+        (GetVersion() & 0x800000ffu) <= 5) {
+        // The 9x profile also runs on old NT, where these socket operations
+        // need explicit handle-inheritance handling despite having exports.
+        LEGACY_ENTRY(WSASocketW)
+        LEGACY_ENTRY(accept)
+    } else if (result == NULL && module != NULL && module == GetModuleHandleA("advapi32.dll")) {
+        LEGACY_ENTRY(EventSetInformation)
     } else if (result == NULL && module != NULL && module == GetModuleHandleA("ntdll.dll")) {
         // Windows 95's version query is GetVersionExW, not RtlGetVersion.
         LEGACY_ENTRY(RtlGetVersion)
@@ -750,7 +838,11 @@ HMODULE WINAPI CoreCLRLegacyLoadLibrary(const WCHAR *name)
     } else {
         return NULL;
     }
-    if (legacy_kernel_proc("AddDllDirectory") != NULL) {
+    // Windows 7's DLL-search update does not install the UCRT. Normal
+    // loading has already failed, so allow the allocation-only facade there.
+    // Preserve the existing newer-OS policy for the separate CNG facade.
+    if (legacy_kernel_proc("AddDllDirectory") != NULL &&
+        !legacy_dll_name_equals(name, L"ucrtbase.dll")) {
         return NULL;
     }
     MEMORY_BASIC_INFORMATION info;
@@ -840,13 +932,21 @@ int __cdecl __isa_available_init(void)
 
 #include "Win95Fault.inc"
 
-// Win95 loads static TLS data but omits PE TLS callbacks. The CRT initializes
+// Win9x loads static TLS data but omits PE TLS callbacks. The CRT initializes
 // the attaching process thread itself; deliver later thread notifications, and
-// the final detachment, before DllMain just as the NT loader does. This is called
-// only on actual Win95 with the software-SSE startup frame already installed.
+// the final detachment, before DllMain just as the NT loader does. In particular,
+// C++ thread_local destructors must unlink EBR records before TLS storage is freed.
+// Actual Win95 enters with the software-SSE startup frame already installed.
 void WINAPI Win95InvokeTlsCallbacks(HMODULE module, DWORD reason, void *reserved)
 {
-    if (reason != DLL_THREAD_ATTACH && reason != DLL_THREAD_DETACH && reason != DLL_PROCESS_DETACH) {
+    if (!is_win9x() || (reason != DLL_THREAD_ATTACH && reason != DLL_THREAD_DETACH && reason != DLL_PROCESS_DETACH)) {
+        return;
+    }
+    // At process termination another thread may already have been stopped while
+    // holding a runtime/CRT lock. C++ TLS destructors (including EBR unlinking)
+    // can then deadlock. Leave process-lifetime cleanup to the OS; ordinary
+    // thread exits and explicit DLL unloading still receive their callbacks.
+    if (reason == DLL_PROCESS_DETACH && reserved != NULL) {
         return;
     }
     const BYTE *base = (const BYTE *)module;
@@ -861,4 +961,40 @@ void WINAPI Win95InvokeTlsCallbacks(HMODULE module, DWORD reason, void *reserved
             (*callbacks++)(module, reason, reserved);
         }
     }
+}
+
+// Some old native exception frames, including XP x64's x86 frames, omit FP
+// state. Restore the saved native state explicitly before continuation.
+// The software Win95 register file remains managed by win95_xmm.dll.
+__attribute__((naked)) void __stdcall CoreCLRLegacyRestoreXmmState(CONTEXT *context)
+{
+    __asm__ volatile(
+        ".intel_syntax noprefix\n"
+        "cmp DWORD PTR [_CoreCLRLegacyUseSoftwareXmmState], 0\n jne 1f\n"
+        "push ebx\n push esi\n push edi\n mov eax, [esp+16]\n"
+        "mov ebx, esp\n sub esp, 528\n and esp, -16\n"
+        "lea esi, [eax+204]\n mov edi, esp\n mov ecx, 128\n cld\n rep movsd\n"
+        "fxrstor [esp]\n mov esp, ebx\n pop edi\n pop esi\n pop ebx\n1:\n ret 4\n"
+        ".att_syntax prefix\n");
+}
+
+typedef NTSTATUS (NTAPI *continue_context_fn)(CONTEXT *, BOOLEAN);
+
+BOOL __stdcall CoreCLRLegacyCanContinueContext(void)
+{
+    // NT5+ supplies a full native saved context even where the x86
+    // RtlRestoreContext export is absent. Win9x and NT4 keep their separate
+    // resume paths, including software XMM and legacy exception-frame bounds.
+    DWORD version = GetVersion();
+    return !(version & 0x80000000u) && (version & 0xffu) >= 5 &&
+        GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtContinue") != NULL;
+}
+
+NTSTATUS __stdcall CoreCLRLegacyContinueContext(CONTEXT *context)
+{
+    continue_context_fn native = (continue_context_fn)GetProcAddress(
+        GetModuleHandleA("ntdll.dll"), "NtContinue");
+    // Success resumes the saved context and never returns. A returned status
+    // is an error; the caller follows the runtime's fatal restore-failure path.
+    return native(context, FALSE);
 }

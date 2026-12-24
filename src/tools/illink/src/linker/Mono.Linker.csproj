@@ -25,6 +25,23 @@
     <EnableDefaultPackageReadmeFile>true</EnableDefaultPackageReadmeFile>
   </PropertyGroup>
 
+  <!-- The standalone tool needs the same opt-in runtime settings as the legacy Windows SDK
+       which invokes it. These flow into both the build and package configs. -->
+  <ItemGroup Condition="('$(LegacyWindowsHost)' == 'win_nt4' or '$(LegacyWindowsHost)' == 'win_nt5' or '$(LegacyWindowsHost)' == 'win_95')">
+    <RuntimeHostConfigurationOption Include="System.Globalization.Invariant" Value="true" />
+    <RuntimeHostConfigurationOption Include="System.Globalization.PredefinedCulturesOnly" Value="false" />
+    <RuntimeHostConfigurationOption Include="System.Runtime.UseLegacyWindowsClock" Value="true" />
+    <RuntimeHostConfigurationOption Include="System.Diagnostics.Tracing.EventSource.IsSupported" Value="false" />
+    <RuntimeHostConfigurationOption Include="System.Security.Cryptography.UseLegacyManagedHashing" Value="true" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(LegacyWindowsHost)' == 'win_95'">
+    <RuntimeHostConfigurationOption Include="System.IO.UseWin32DirectoryEnumeration" Value="true" />
+    <RuntimeHostConfigurationOption Include="System.Runtime.InteropServices.UseExplicitGCHandleChecks" Value="true" />
+    <RuntimeHostConfigurationOption Include="System.Diagnostics.Process.UseToolhelpSnapshot" Value="true" />
+    <RuntimeHostConfigurationOption Include="System.Threading.ThreadPool.UseWindowsThreadPool" Value="false" />
+  </ItemGroup>
+
   <Target Name="_ComputePackRuntimeConfigFilePath">
     <PropertyGroup>
       <PackRuntimeConfigFilePath>$([System.IO.Path]::ChangeExtension($(ProjectRuntimeConfigFilePath), pack.json))</PackRuntimeConfigFilePath>

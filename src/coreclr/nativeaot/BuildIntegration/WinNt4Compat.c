@@ -120,6 +120,151 @@ THUNK(DWORD, GetFullPathNameW, 16, (const wchar_t *name, DWORD capacity, wchar_t
     return result;
 }
 
+static BOOL winnt4_path_separator(WCHAR value)
+{
+    return value == L'\\' || value == L'/';
+}
+
+/* NT4 has no GetLongPathNameW. Query directory entries instead of assuming that
+   every short name contains a tilde. Keep relative paths relative and build the
+   result separately so callers may use the same input and output buffer. */
+static DWORD winnt4_expand_long_path(const WCHAR *name, WCHAR *buffer, DWORD capacity)
+{
+    const DWORD limit = 32768;
+    if (name == NULL || name[0] == 0) {
+        SetLastError(ERROR_PATH_NOT_FOUND);
+        return 0;
+    }
+    DWORD length = 0;
+    while (length < limit && name[length] != 0) {
+        length++;
+    }
+    if (length == limit) {
+        SetLastError(ERROR_FILENAME_EXCED_RANGE);
+        return 0;
+    }
+
+    DWORD root = 0;
+    DWORD unc = 0;
+    if (length >= 2 && winnt4_path_separator(name[0]) && winnt4_path_separator(name[1])) {
+        unc = 2;
+        if (length >= 4 && name[2] == L'?' && winnt4_path_separator(name[3])) {
+            if (length >= 7 && name[5] == L':' && winnt4_path_separator(name[6])) {
+                root = 7;
+                unc = 0;
+            } else if (length >= 8 && (name[4] == L'U' || name[4] == L'u') &&
+                (name[5] == L'N' || name[5] == L'n') && (name[6] == L'C' || name[6] == L'c') &&
+                winnt4_path_separator(name[7])) {
+                unc = 8;
+            } else {
+                SetLastError(ERROR_NOT_SUPPORTED);
+                return 0;
+            }
+        }
+        if (unc != 0) {
+            root = unc;
+            for (int part = 0; part < 2; part++) {
+                DWORD start = root;
+                while (root < length && !winnt4_path_separator(name[root])) {
+                    root++;
+                }
+                if (root == start) {
+                    SetLastError(ERROR_BAD_PATHNAME);
+                    return 0;
+                }
+                if (root < length) {
+                    root++;
+                }
+            }
+        }
+    } else if (length >= 2 && name[1] == L':') {
+        root = length >= 3 && winnt4_path_separator(name[2]) ? 3 : 2;
+    } else if (winnt4_path_separator(name[0])) {
+        root = 1;
+    }
+
+    HANDLE heap = GetProcessHeap();
+    WCHAR *expanded = HeapAlloc(heap, 0, limit * sizeof(WCHAR));
+    if (expanded == NULL) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    }
+    memcpy(expanded, name, root * sizeof(WCHAR));
+    DWORD used = root;
+    DWORD cursor = root;
+    DWORD error = ERROR_SUCCESS;
+    while (cursor < length) {
+        if (winnt4_path_separator(name[cursor])) {
+            if (used + 1 >= limit) {
+                error = ERROR_FILENAME_EXCED_RANGE;
+                break;
+            }
+            expanded[used++] = name[cursor++];
+            continue;
+        }
+        DWORD start = cursor;
+        while (cursor < length && !winnt4_path_separator(name[cursor])) {
+            if (name[cursor] == L'*' || name[cursor] == L'?') {
+                error = ERROR_INVALID_NAME;
+                break;
+            }
+            cursor++;
+        }
+        DWORD count = cursor - start;
+        if (error != ERROR_SUCCESS || count >= limit - used) {
+            if (error == ERROR_SUCCESS) {
+                error = ERROR_FILENAME_EXCED_RANGE;
+            }
+            break;
+        }
+        memcpy(expanded + used, name + start, count * sizeof(WCHAR));
+        expanded[used + count] = 0;
+        BOOL dot = name[start] == L'.' && (count == 1 || (count == 2 && name[start + 1] == L'.'));
+        if (!dot) {
+            WIN32_FIND_DATAW data;
+            HANDLE search = FindFirstFileW(expanded, &data);
+            if (search == INVALID_HANDLE_VALUE) {
+                error = GetLastError();
+                break;
+            }
+            FindClose(search);
+            count = (DWORD)lstrlenW(data.cFileName);
+            if (count >= limit - used) {
+                error = ERROR_FILENAME_EXCED_RANGE;
+                break;
+            }
+            memcpy(expanded + used, data.cFileName, count * sizeof(WCHAR));
+        }
+        used += count;
+    }
+    expanded[used] = 0;
+    if (error == ERROR_SUCCESS && GetFileAttributesW(expanded) == INVALID_FILE_ATTRIBUTES) {
+        error = GetLastError();
+    }
+    DWORD result = 0;
+    if (error == ERROR_SUCCESS) {
+        result = used + 1;
+        if (buffer != NULL && capacity > used) {
+            memcpy(buffer, expanded, (used + 1) * sizeof(WCHAR));
+            result = used;
+        }
+    }
+    HeapFree(heap, 0, expanded);
+    SetLastError(error);
+    return result;
+}
+
+THUNK(DWORD, GetLongPathNameW, 12, (const WCHAR *name, WCHAR *buffer, DWORD capacity))
+{
+    typedef DWORD (WINAPI *native_fn)(const WCHAR *, WCHAR *, DWORD);
+    native_fn native = (native_fn)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetLongPathNameW");
+    if (native != NULL) {
+        return native(name, buffer, capacity);
+    }
+    return winnt4_expand_long_path(name, buffer, capacity);
+}
+
+
 static BOOL random_bytes(BYTE *bytes, DWORD length)
 {
     HCRYPTPROV provider;
@@ -388,7 +533,26 @@ THUNK(void, FlushProcessWriteBuffers, 0, (void))
     }
     if (page == NULL) {
         page = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        if (page == NULL || !VirtualLock(page, 4096)) {
+        BOOL locked = page != NULL && VirtualLock(page, 4096);
+        if (!locked && page != NULL && GetLastError() == ERROR_WORKING_SET_QUOTA) {
+            /* Older NT can exhaust the small locked-page quota after startup.
+               Reserve one more page before retrying; the barrier still needs a locked page. */
+            typedef BOOL (WINAPI *get_working_set_fn)(HANDLE, SIZE_T *, SIZE_T *);
+            typedef BOOL (WINAPI *set_working_set_fn)(HANDLE, SIZE_T, SIZE_T);
+            get_working_set_fn get_working_set = (get_working_set_fn)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetProcessWorkingSetSize");
+            set_working_set_fn set_working_set = (set_working_set_fn)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessWorkingSetSize");
+            SIZE_T minimum, maximum;
+            HANDLE process = GetCurrentProcess();
+            if (get_working_set != NULL && set_working_set != NULL &&
+                get_working_set(process, &minimum, &maximum) && minimum <= (SIZE_T)-1 - 4096) {
+                minimum += 4096;
+                if (maximum < minimum) {
+                    maximum = minimum;
+                }
+                locked = set_working_set(process, minimum, maximum) && VirtualLock(page, 4096);
+            }
+        }
+        if (!locked) {
             TerminateProcess(GetCurrentProcess(), 1);
         }
     }
@@ -602,14 +766,37 @@ static BOOL resident_system_library_path(const wchar_t *name, wchar_t *path)
     HMODULE module = GetModuleHandleW(leaf);
     wchar_t loaded_path[MAX_PATH];
     DWORD loaded_length = module == NULL ? 0 : GetModuleFileNameW(module, loaded_path, MAX_PATH);
-    if (loaded_length == 0 || loaded_length >= MAX_PATH || !same_module_path(loaded_path, path)) {
+    if (loaded_length == 0 || loaded_length >= MAX_PATH) {
         return FALSE;
+    }
+    if (!same_module_path(loaded_path, path)) {
+#if !defined(_WIN64)
+        /* XP x64's x86 kernel32 path is SysWOW64, but its resident ntdll
+           path is System32. Accept either OS-provided directory for an
+           already loaded process import; never search for another module. */
+        typedef UINT (WINAPI *wow64_directory_fn)(WCHAR *, UINT);
+        HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+        wow64_directory_fn directory = (wow64_directory_fn)GetProcAddress(kernel, "GetSystemWow64DirectoryW");
+        wchar_t wow_path[MAX_PATH];
+        UINT wow_prefix = directory == NULL ? 0 : directory(wow_path, MAX_PATH);
+        if (wow_prefix == 0 || wow_prefix >= MAX_PATH ||
+            length + extension_length + 2 > MAX_PATH - wow_prefix) {
+            return FALSE;
+        }
+        wow_path[wow_prefix++] = L'\\';
+        memcpy(wow_path + wow_prefix, leaf, (length + extension_length + 1) * sizeof(wchar_t));
+        if (!same_module_path(loaded_path, wow_path)) {
+            return FALSE;
+        }
+#else
+        return FALSE;
+#endif // !_WIN64
     }
     memcpy(path, loaded_path, (loaded_length + 1) * sizeof(wchar_t));
     return TRUE;
 }
 
-THUNK(HMODULE, LoadLibraryExW, 12, (const wchar_t *name, HANDLE file, DWORD flags))
+static HMODULE restricted_load_library_ex_w(const wchar_t *name, HANDLE file, DWORD flags)
 {
     typedef HMODULE (WINAPI *load_library_fn)(const wchar_t *, HANDLE, DWORD);
     HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
@@ -625,6 +812,20 @@ THUNK(HMODULE, LoadLibraryExW, 12, (const wchar_t *name, HANDLE file, DWORD flag
         return NULL;
     }
     return load_library(name, file, flags);
+}
+
+THUNK(HMODULE, LoadLibraryExW, 12, (const wchar_t *name, HANDLE file, DWORD flags))
+{
+#if defined(WINNT4_CORECLR)
+    // The CLR's native loader owns its old-NT retry sequence. Managed calls
+    // use restricted_load_library_ex_w separately, as Native AOT does below.
+    typedef HMODULE (WINAPI *load_library_fn)(const wchar_t *, HANDLE, DWORD);
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    load_library_fn native = (load_library_fn)GetProcAddress(kernel, "LoadLibraryExW");
+    return native(name, file, flags);
+#else
+    return restricted_load_library_ex_w(name, file, flags);
+#endif // WINNT4_CORECLR
 }
 
 THUNK(BOOL, SetThreadErrorMode, 8, (DWORD mode, DWORD *previous))
@@ -915,6 +1116,13 @@ THUNK(BOOL, GlobalMemoryStatusEx, 4, (MEMORYSTATUSEX *memory))
     if (memory->dwLength != sizeof(*memory)) {
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
+    }
+
+    // The 32-bit fallback cannot represent all memory on newer Windows hosts.
+    typedef BOOL (WINAPI *memory_status_ex_fn)(MEMORYSTATUSEX *);
+    memory_status_ex_fn native = (memory_status_ex_fn)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GlobalMemoryStatusEx");
+    if (native != NULL) {
+        return native(memory);
     }
 
     MEMORYSTATUS legacy;

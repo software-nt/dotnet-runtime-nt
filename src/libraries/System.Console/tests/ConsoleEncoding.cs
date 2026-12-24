@@ -101,6 +101,55 @@ public partial class ConsoleEncoding
         }
     }
 
+    [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
+    public void OutputEncoding_Utf8Redirected_WritesUtf8Bytes()
+    {
+        var options = new RemoteInvokeOptions
+        {
+            StartInfo = new ProcessStartInfo { RedirectStandardOutput = true }
+        };
+        using RemoteInvokeHandle remote = RemoteExecutor.Invoke(() =>
+        {
+            Assert.True(Console.IsOutputRedirected);
+            Encoding original = Console.OutputEncoding;
+            Console.OutputEncoding = new UTF8Encoding(false);
+            Console.Write("caf\u00e9 \u2603");
+            Console.OutputEncoding = original;
+        }, options);
+        using var bytes = new MemoryStream();
+        remote.Process.StandardOutput.BaseStream.CopyTo(bytes);
+        Assert.Equal(Encoding.UTF8.GetBytes("caf\u00e9 \u2603"), bytes.ToArray());
+    }
+
+    [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
+    public void InputEncoding_Utf8Redirected_ReadsUtf8Bytes()
+    {
+        var options = new RemoteInvokeOptions
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                RedirectStandardInput = true,
+                StandardInputEncoding = new UTF8Encoding(false)
+            }
+        };
+        using RemoteInvokeHandle remote = RemoteExecutor.Invoke(() =>
+        {
+            Assert.True(Console.IsInputRedirected);
+            Encoding original = Console.InputEncoding;
+            try
+            {
+                Console.InputEncoding = new UTF8Encoding(false);
+                Assert.Equal("caf\u00e9 \u2603", Console.In.ReadToEnd());
+            }
+            finally
+            {
+                Console.InputEncoding = original;
+            }
+        }, options);
+        remote.Process.StandardInput.Write("caf\u00e9 \u2603");
+        remote.Process.StandardInput.Close();
+    }
+
     public class NonexistentCodePageEncoding : Encoding
     {
         public override int CodePage => int.MinValue;

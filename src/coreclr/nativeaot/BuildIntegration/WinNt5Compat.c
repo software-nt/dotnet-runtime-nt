@@ -444,7 +444,26 @@ THUNK(void, FlushProcessWriteBuffers, 0, (void))
     }
     if (page == NULL) {
         page = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        if (page == NULL || !VirtualLock(page, 4096)) {
+        BOOL locked = page != NULL && VirtualLock(page, 4096);
+        if (!locked && page != NULL && GetLastError() == ERROR_WORKING_SET_QUOTA) {
+            /* Older NT can exhaust the small locked-page quota after startup.
+               Reserve one more page before retrying; the barrier still needs a locked page. */
+            typedef BOOL (WINAPI *get_working_set_fn)(HANDLE, SIZE_T *, SIZE_T *);
+            typedef BOOL (WINAPI *set_working_set_fn)(HANDLE, SIZE_T, SIZE_T);
+            get_working_set_fn get_working_set = (get_working_set_fn)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetProcessWorkingSetSize");
+            set_working_set_fn set_working_set = (set_working_set_fn)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessWorkingSetSize");
+            SIZE_T minimum, maximum;
+            HANDLE process = GetCurrentProcess();
+            if (get_working_set != NULL && set_working_set != NULL &&
+                get_working_set(process, &minimum, &maximum) && minimum <= (SIZE_T)-1 - 4096) {
+                minimum += 4096;
+                if (maximum < minimum) {
+                    maximum = minimum;
+                }
+                locked = set_working_set(process, minimum, maximum) && VirtualLock(page, 4096);
+            }
+        }
+        if (!locked) {
             TerminateProcess(GetCurrentProcess(), 1);
         }
     }
@@ -664,14 +683,37 @@ static BOOL resident_system_library_path(const wchar_t *name, wchar_t *path)
     HMODULE module = GetModuleHandleW(leaf);
     wchar_t loaded_path[MAX_PATH];
     DWORD loaded_length = module == NULL ? 0 : GetModuleFileNameW(module, loaded_path, MAX_PATH);
-    if (loaded_length == 0 || loaded_length >= MAX_PATH || !same_module_path(loaded_path, path)) {
+    if (loaded_length == 0 || loaded_length >= MAX_PATH) {
         return FALSE;
+    }
+    if (!same_module_path(loaded_path, path)) {
+#if !defined(_WIN64)
+        /* XP x64's x86 kernel32 path is SysWOW64, but its resident ntdll
+           path is System32. Accept either OS-provided directory for an
+           already loaded process import; never search for another module. */
+        typedef UINT (WINAPI *wow64_directory_fn)(WCHAR *, UINT);
+        HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+        wow64_directory_fn directory = (wow64_directory_fn)GetProcAddress(kernel, "GetSystemWow64DirectoryW");
+        wchar_t wow_path[MAX_PATH];
+        UINT wow_prefix = directory == NULL ? 0 : directory(wow_path, MAX_PATH);
+        if (wow_prefix == 0 || wow_prefix >= MAX_PATH ||
+            length + extension_length + 2 > MAX_PATH - wow_prefix) {
+            return FALSE;
+        }
+        wow_path[wow_prefix++] = L'\\';
+        memcpy(wow_path + wow_prefix, leaf, (length + extension_length + 1) * sizeof(wchar_t));
+        if (!same_module_path(loaded_path, wow_path)) {
+            return FALSE;
+        }
+#else
+        return FALSE;
+#endif // !_WIN64
     }
     memcpy(path, loaded_path, (loaded_length + 1) * sizeof(wchar_t));
     return TRUE;
 }
 
-THUNK(HMODULE, LoadLibraryExW, 12, (LPCWSTR name, HANDLE file, DWORD flags))
+static HMODULE restricted_load_library_ex_w(const wchar_t *name, HANDLE file, DWORD flags)
 {
     typedef HMODULE (WINAPI *load_library_fn)(const wchar_t *, HANDLE, DWORD);
     HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
@@ -687,6 +729,20 @@ THUNK(HMODULE, LoadLibraryExW, 12, (LPCWSTR name, HANDLE file, DWORD flags))
         return NULL;
     }
     return load_library(name, file, flags);
+}
+
+THUNK(HMODULE, LoadLibraryExW, 12, (const wchar_t *name, HANDLE file, DWORD flags))
+{
+#if defined(WINNT5_CORECLR)
+    // The CLR's native loader owns its old-NT retry sequence. Managed calls
+    // use restricted_load_library_ex_w separately, as Native AOT does below.
+    typedef HMODULE (WINAPI *load_library_fn)(const wchar_t *, HANDLE, DWORD);
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    load_library_fn native = (load_library_fn)GetProcAddress(kernel, "LoadLibraryExW");
+    return native(name, file, flags);
+#else
+    return restricted_load_library_ex_w(name, file, flags);
+#endif // WINNT5_CORECLR
 }
 
 THUNK(BOOL, SetThreadErrorMode, 8, (DWORD mode, DWORD *previous))
@@ -779,6 +835,75 @@ THUNK(BOOL, SetFileInformationByHandle, 16, (HANDLE file, FILE_INFO_BY_HANDLE_CL
     NTSTATUS status = set_info(file, &status_block, info, size, nt_type);
     if (status < 0) {
         SetLastError(status_error(status));
+        return FALSE;
+    }
+    return TRUE;
+}
+
+THUNK(BOOL, CreateHardLinkW, 12, (const wchar_t *link, const wchar_t *target, SECURITY_ATTRIBUTES *security))
+{
+    typedef BOOL (WINAPI *create_link_fn)(const wchar_t *, const wchar_t *, SECURITY_ATTRIBUTES *);
+    HMODULE kernel = GetModuleHandleA("kernel32.dll");
+    create_link_fn native = (create_link_fn)GetProcAddress(kernel, "CreateHardLinkW");
+    if (native != NULL && (GetVersion() & 0xffffu) != 5u) {
+        return native(link, target, security);
+    }
+    if (link == NULL || target == NULL || security != NULL) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /* Windows 2000's CreateHardLinkW leaks a source handle on failure, including
+       overlong cache paths. Use the NTFS operation directly and close every
+       handle on both success and failure. NT4/9x use their separate profiles. */
+    typedef BOOLEAN (NTAPI *dos_path_fn)(const wchar_t *, UNICODE_STRING *, wchar_t **, void *);
+    typedef void (NTAPI *free_unicode_fn)(UNICODE_STRING *);
+    typedef NTSTATUS (NTAPI *set_info_fn)(HANDLE, IO_STATUS_BLOCK *, void *, ULONG, FILE_INFORMATION_CLASS);
+    typedef ULONG (NTAPI *status_error_fn)(NTSTATUS);
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    dos_path_fn nt_path = (dos_path_fn)GetProcAddress(ntdll, "RtlDosPathNameToNtPathName_U");
+    free_unicode_fn free_unicode = (free_unicode_fn)GetProcAddress(ntdll, "RtlFreeUnicodeString");
+    set_info_fn set_info = (set_info_fn)GetProcAddress(ntdll, "NtSetInformationFile");
+    status_error_fn status_error = (status_error_fn)GetProcAddress(ntdll, "RtlNtStatusToDosError");
+
+    UNICODE_STRING name;
+    if (!nt_path(link, &name, NULL, NULL)) {
+        SetLastError(ERROR_INVALID_NAME);
+        return FALSE;
+    }
+
+    struct {
+        BOOLEAN replace;
+        HANDLE root;
+        ULONG name_bytes;
+        wchar_t name[1];
+    } *info;
+    HANDLE heap = GetProcessHeap();
+    ULONG size = sizeof(*info) + name.Length;
+    info = HeapAlloc(heap, HEAP_ZERO_MEMORY, size);
+    if (info == NULL) {
+        free_unicode(&name);
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    info->name_bytes = name.Length;
+    memcpy(info->name, name.Buffer, name.Length);
+    free_unicode(&name);
+
+    HANDLE file = CreateFileW(target, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD error;
+    if (file == INVALID_HANDLE_VALUE) {
+        error = GetLastError();
+    } else {
+        IO_STATUS_BLOCK status_block;
+        NTSTATUS status = set_info(file, &status_block, info, size, FileLinkInformation);
+        error = status < 0 ? status_error(status) : ERROR_SUCCESS;
+        CloseHandle(file);
+    }
+    HeapFree(heap, 0, info);
+    if (error != ERROR_SUCCESS) {
+        SetLastError(error);
         return FALSE;
     }
     return TRUE;

@@ -351,6 +351,11 @@ namespace System.Net.Sockets
 
         internal SocketError DoOperationConnectEx(Socket socket, SafeSocketHandle handle, CancellationToken cancellationToken)
         {
+            if (s_useLegacyWindowsConnect)
+            {
+                return StartLegacyConnect(socket, cancellationToken);
+            }
+
             Debug.Assert(_asyncCompletionOwnership == 0, $"Expected 0, got {_asyncCompletionOwnership}");
 
             // ConnectEx uses a sockaddr buffer containing the remote address to which to connect.
@@ -1484,9 +1489,9 @@ namespace System.Net.Sockets
         {
             try
             {
-                if (_currentSocket!.SocketType != SocketType.Stream)
+                if (_currentSocket!.SocketType != SocketType.Stream || s_useLegacyWindowsConnect)
                 {
-                    // With connectionless sockets, regular connect is used instead of ConnectEx,
+                    // With regular connect instead of ConnectEx,
                     // attempting to set SO_UPDATE_CONNECT_CONTEXT will result in an error.
                     return SocketError.Success;
                 }

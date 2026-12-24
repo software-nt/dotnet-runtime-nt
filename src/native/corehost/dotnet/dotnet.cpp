@@ -9,6 +9,9 @@
 #include "trace.h"
 #include "utils.h"
 #include "hostfxr_resolver.h"
+#ifdef TARGET_WINDOWS_LEGACY_HOST
+#include "legacy_windows_host.h"
+#endif // TARGET_WINDOWS_LEGACY_HOST
 
 int exe_start(const int argc, const pal::char_t* argv[])
 {
@@ -57,6 +60,12 @@ int exe_start(const int argc, const pal::char_t* argv[])
     append_path(&app_path, own_name.c_str());
     app_path.append(_X(".dll"));
 
+#ifdef TARGET_WINDOWS_LEGACY_HOST
+    if (legacy_windows_host_requires_startup_tls())
+    {
+        return legacy_windows_host::bootstrap(host_path, argc, argv);
+    }
+#endif // TARGET_WINDOWS_LEGACY_HOST
     hostfxr_resolver_t fxr{app_root};
 
     // Obtain the entrypoints.

@@ -9,8 +9,10 @@ prototype is described below.
 
 This is a runtime foundation, not a complete SDK distribution. The supported
 entry point is the source-built `corerun.exe`, with the matching runtime and
-framework assemblies beside it. `dotnet.exe`, hostfxr, hostpolicy, MSBuild and
-SDK installation/packaging have not been ported by these changes.
+framework assemblies beside it. A separate experimental NT5
+[native-host profile](corehost-legacy-windows.md) also supplies `dotnet.exe`,
+hostfxr and hostpolicy for an app-local runtime bundle. The standard SDK layout,
+MSBuild and SDK installation/packaging remain future work.
 
 ## NT4/NT5 build
 

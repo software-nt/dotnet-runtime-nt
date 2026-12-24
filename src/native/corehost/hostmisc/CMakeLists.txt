@@ -26,6 +26,9 @@ set(HEADERS
 if(CLR_CMAKE_TARGET_WIN32)
     list(APPEND C_SOURCES
         ${CMAKE_CURRENT_LIST_DIR}/pal.windows.c)
+    if(CLR_CMAKE_LEGACY_WINDOWS_HOST STREQUAL "win_95")
+        list(APPEND C_SOURCES ${CMAKE_CURRENT_LIST_DIR}/Win95Utf8.c)
+    endif()
     list(APPEND CXX_SOURCES
         ${CMAKE_CURRENT_LIST_DIR}/pal.windows.cpp
         ${CMAKE_CURRENT_LIST_DIR}/longfile.windows.cpp)
@@ -64,6 +67,14 @@ endif()
 
 add_library(hostmisc STATIC ${SOURCES})
 target_link_libraries(hostmisc PUBLIC hostmisc_interface)
+if(CLR_CMAKE_LEGACY_WINDOWS_HOST STREQUAL "win_95" OR CLR_CMAKE_LEGACY_WINDOWS_HOST STREQUAL "win_nt4" OR CLR_CMAKE_LEGACY_WINDOWS_HOST STREQUAL "win_nt5")
+    if(CLR_CMAKE_LEGACY_WINDOWS_HOST STREQUAL "win_95")
+        target_sources(hostmisc PRIVATE legacy_windows_host_win95.cpp)
+    else()
+        target_sources(hostmisc PRIVATE legacy_windows_host.cpp)
+    endif()
+    target_link_libraries(hostmisc PRIVATE fxr_resolver)
+endif()
 if(NOT CLR_CMAKE_TARGET_BROWSER)
     # The browser-wasm corehost build does not add the minipal subdirectory
     # (libminipal symbols are pulled in from the CoreCLR-built libminipal.a in

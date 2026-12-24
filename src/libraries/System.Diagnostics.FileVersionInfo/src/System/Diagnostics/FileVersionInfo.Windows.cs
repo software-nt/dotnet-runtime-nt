@@ -26,6 +26,15 @@ namespace System.Diagnostics
                     ? LegacyVersion.GetSize(fileName)
                     : Interop.Version.GetFileVersionInfoSizeEx(Interop.Version.FileVersionInfoType.FILE_VER_GET_LOCALISED, _fileName, out _);
             }
+            byte[]? resource = null;
+            if (infoSize == 0 && UseLegacyVersionApi && !UseAnsiVersionApi &&
+                (fileName.Length >= 260 || fileName.StartsWith(@"\\?\", StringComparison.Ordinal)))
+            {
+                // Pre-Vista version APIs cannot read long paths, including NT
+                // prefixes. Read a validated PE resource without loading code.
+                resource = LegacyVersionResourceReader.Read(fileName, LegacyVersion.ThreadLanguage);
+                infoSize = (uint)(resource?.Length ?? 0);
+            }
             if (infoSize != 0)
             {
                 void* memPtr = NativeMemory.Alloc(infoSize);
@@ -34,23 +43,33 @@ namespace System.Diagnostics
                     // SAFETY: To be audited
                     unsafe
                     {
-                        bool read = UseLegacyVersionApi
-                            ? LegacyVersion.Read(fileName, infoSize, memPtr)
-                            : Interop.Version.GetFileVersionInfoEx(
-                                Interop.Version.FileVersionInfoType.FILE_VER_GET_LOCALISED | Interop.Version.FileVersionInfoType.FILE_VER_GET_NEUTRAL,
-                                _fileName,
-                                0U,
-                                infoSize,
-                                memPtr);
+                        bool read;
+                        if (resource is not null)
+                        {
+                            resource.AsSpan().CopyTo(new Span<byte>(memPtr, resource.Length));
+                            read = true;
+                        }
+                        else
+                        {
+                            read = UseLegacyVersionApi
+                                ? LegacyVersion.Read(fileName, infoSize, memPtr)
+                                : Interop.Version.GetFileVersionInfoEx(
+                                    Interop.Version.FileVersionInfoType.FILE_VER_GET_LOCALISED | Interop.Version.FileVersionInfoType.FILE_VER_GET_NEUTRAL,
+                                    _fileName,
+                                    0U,
+                                    infoSize,
+                                    memPtr);
+                        }
                         if (read)
                         {
                             // Some dlls might not contain correct codepage information, in which case the lookup will fail. Explorer will take
                             // a few shots in dark. We'll simulate similar behavior by falling back to the following lang-codepages.
-                            uint lcp = GetLanguageAndCodePage(memPtr);
-                            _ = GetVersionInfoForCodePage(memPtr, lcp.ToString("X8")) ||
-                                (lcp != 0x040904B0 && GetVersionInfoForCodePage(memPtr, "040904B0")) || // US English + CP_UNICODE
-                                (lcp != 0x040904E4 && GetVersionInfoForCodePage(memPtr, "040904E4")) || // US English + CP_USASCII
-                                (lcp != 0x04090000 && GetVersionInfoForCodePage(memPtr, "04090000"));   // US English + unknown codepage
+                            var info = new VersionInfoData(memPtr, resource?.Length ?? 0);
+                            uint lcp = GetLanguageAndCodePage(info);
+                            _ = GetVersionInfoForCodePage(info, lcp.ToString("X8")) ||
+                                (lcp != 0x040904B0 && GetVersionInfoForCodePage(info, "040904B0")) || // US English + CP_UNICODE
+                                (lcp != 0x040904E4 && GetVersionInfoForCodePage(info, "040904E4")) || // US English + CP_USASCII
+                                (lcp != 0x04090000 && GetVersionInfoForCodePage(info, "04090000"));   // US English + unknown codepage
                         }
                     }
                 }
@@ -61,18 +80,39 @@ namespace System.Diagnostics
             }
         }
 
-        private static unsafe bool QueryVersionValue(void* buffer, string name, out void* value)
+        private readonly struct VersionInfoData
+        {
+            internal readonly void* Buffer;
+            internal readonly int RawResourceLength;
+
+            internal VersionInfoData(void* buffer, int rawResourceLength)
+            {
+                Buffer = buffer;
+                RawResourceLength = rawResourceLength;
+            }
+        }
+
+        private static unsafe bool QueryVersionValue(VersionInfoData buffer, string name, out void* value)
         {
             // SAFETY: To be audited
             unsafe
             {
+                if (buffer.RawResourceLength != 0)
+                {
+                    // VerQueryValue requires GetFileVersionInfo's opaque buffer,
+                    // not raw resource bytes. Query the validated PE tree ourselves.
+                    bool found = LegacyVersionResourceReader.TryQuery(
+                        new ReadOnlySpan<byte>(buffer.Buffer, buffer.RawResourceLength), name, out int offset);
+                    value = found ? (byte*)buffer.Buffer + offset : null;
+                    return found;
+                }
                 return UseLegacyVersionApi
-                    ? LegacyVersion.Query(buffer, name, out value)
-                    : Interop.Version.VerQueryValue(buffer, name, out value, out _);
+                    ? LegacyVersion.Query(buffer.Buffer, name, out value)
+                    : Interop.Version.VerQueryValue(buffer.Buffer, name, out value, out _);
             }
         }
 
-        private static unsafe Interop.Version.VS_FIXEDFILEINFO GetFixedFileInfo(void* memPtr)
+        private static unsafe Interop.Version.VS_FIXEDFILEINFO GetFixedFileInfo(VersionInfoData memPtr)
         {
             // SAFETY: To be audited
             unsafe
@@ -86,7 +126,7 @@ namespace System.Diagnostics
             return default;
         }
 
-        private static unsafe string GetFileVersionLanguage(void* memPtr)
+        private static unsafe string GetFileVersionLanguage(VersionInfoData memPtr)
         {
             uint langid;
             // SAFETY: To be audited
@@ -110,7 +150,7 @@ namespace System.Diagnostics
             }
         }
 
-        private static unsafe string GetFileVersionString(void* memPtr, string name)
+        private static unsafe string GetFileVersionString(VersionInfoData memPtr, string name)
         {
             // SAFETY: To be audited
             unsafe
@@ -127,7 +167,7 @@ namespace System.Diagnostics
             return string.Empty;
         }
 
-        private static unsafe uint GetLanguageAndCodePage(void* memPtr)
+        private static unsafe uint GetLanguageAndCodePage(VersionInfoData memPtr)
         {
             // SAFETY: To be audited
             unsafe
@@ -147,7 +187,7 @@ namespace System.Diagnostics
         // This function tries to find version information for a specific codepage.
         // Returns true when version information is found.
         //
-        private unsafe bool GetVersionInfoForCodePage(void* memIntPtr, string codepage)
+        private unsafe bool GetVersionInfoForCodePage(VersionInfoData memIntPtr, string codepage)
         {
             Span<char> stackBuffer = stackalloc char[256];
 
@@ -205,6 +245,21 @@ namespace System.Diagnostics
                 (delegate* unmanaged[Stdcall]<void*, uint, uint, void*, int>)NativeLibrary.GetExport(s_library, "GetFileVersionInfo" + s_suffix);
             private static readonly delegate* unmanaged[Stdcall]<void*, void*, void**, uint*, int> s_query =
                 (delegate* unmanaged[Stdcall]<void*, void*, void**, uint*, int>)NativeLibrary.GetExport(s_library, "VerQueryValue" + s_suffix);
+
+            private static readonly IntPtr s_kernel = NativeLibrary.Load(Path.Combine(Environment.SystemDirectory, Interop.Libraries.Kernel32));
+            private static readonly delegate* unmanaged[Stdcall]<uint> s_threadLocale =
+                (delegate* unmanaged[Stdcall]<uint>)NativeLibrary.GetExport(s_kernel, "GetThreadLocale");
+
+            internal static ushort ThreadLanguage
+            {
+                get
+                {
+                    unsafe
+                    {
+                        return (ushort)s_threadLocale();
+                    }
+                }
+            }
 
             internal static uint GetSize(string fileName)
             {

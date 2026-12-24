@@ -21,8 +21,14 @@ namespace System.Diagnostics
     internal static partial class ProcessManager
     {
         [FeatureSwitchDefinition("System.Diagnostics.Process.UseToolhelpSnapshot")]
-        internal static bool UseToolhelpSnapshot { get; } =
+        private static bool UseToolhelpSnapshotSwitch { get; } =
             AppContext.TryGetSwitch("System.Diagnostics.Process.UseToolhelpSnapshot", out bool useToolhelp) && useToolhelp;
+
+        // The Win9x profile also runs on NT4, which has no Tool Help exports.
+        // Keep the platform check outside the feature-switch property so trimming
+        // cannot replace it with a constant when the fallback is enabled.
+        internal static bool UseToolhelpSnapshot { get; } =
+            UseToolhelpSnapshotSwitch && Environment.OSVersion.Platform == PlatformID.Win32Windows;
 
         internal static int ProcessQueryAccess { get; } = GetProcessQueryAccess();
 
@@ -99,7 +105,7 @@ namespace System.Diagnostics
                 // SAFETY: To be audited
                 unsafe
                 {
-                    using (SafeProcessHandle processHandle = Interop.Kernel32.OpenProcess(ProcessOptions.PROCESS_QUERY_LIMITED_INFORMATION | ProcessOptions.SYNCHRONIZE, false, processId))
+                    using (SafeProcessHandle processHandle = Interop.Kernel32.OpenProcess(ProcessQueryAccess | ProcessOptions.SYNCHRONIZE, false, processId))
                     {
                         if (processHandle.IsInvalid)
                         {
@@ -652,6 +658,16 @@ namespace System.Diagnostics
 
         public static int[] GetProcessIds()
         {
+            // K32EnumProcesses moved into kernel32 in Windows 7. Older NT
+            // kernels already support the native query used for process info.
+            if (!ProcessManager.HasKernel32Export("K32EnumProcesses"))
+            {
+                Dictionary<int, ProcessInfo> processes = NtProcessInfoHelper.GetProcessInfos();
+                int[] nativeIds = new int[processes.Count];
+                processes.Keys.CopyTo(nativeIds, 0);
+                return nativeIds;
+            }
+
             int[] processIds = ArrayPool<int>.Shared.Rent(256);
 
             int needed;

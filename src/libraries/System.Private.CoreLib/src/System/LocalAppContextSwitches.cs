@@ -8,6 +8,46 @@ namespace System
 {
     internal static partial class LocalAppContextSwitches
     {
+        private static int s_useLegacyWindowsCompatibility;
+        [FeatureSwitchDefinition("System.Runtime.UseLegacyWindowsCompatibility")]
+        internal static bool UseLegacyWindowsCompatibility =>
+            GetCachedSwitchValue("System.Runtime.UseLegacyWindowsCompatibility", ref s_useLegacyWindowsCompatibility);
+
+        // Keep the OS check outside the feature-switch getter: a trimmed legacy
+        // application must retain native functionality when run on newer Windows.
+        internal static bool IsLegacyWindowsPlatform =>
+            OperatingSystem.IsWindows() && UseLegacyWindowsCompatibility && !IsWindowsVersionAtLeast(6);
+
+        internal static bool IsLegacyWindows9xPlatform =>
+            OperatingSystem.IsWindows() && UseLegacyWindowsCompatibility && !IsWindowsVersionAtLeast(0);
+
+        internal static bool IsWindowsVersionAtLeast(int major, int minor = 0)
+        {
+#if TARGET_WINDOWS
+            int version = s_windowsVersion;
+            if (version == 0)
+            {
+                // Tracing and generic GCHandle callbacks can arrive during type
+                // initialization. Do not allocate Environment.OSVersion here:
+                // its initialization can reenter those same tracing paths.
+                if (Interop.NtDll.RtlGetVersionEx(out Interop.NtDll.RTL_OSVERSIONINFOEX info) != 0)
+                {
+                    throw new InvalidOperationException(SR.InvalidOperation_GetVersion);
+                }
+                version = info.dwPlatformId == (uint)PlatformID.Win32Windows ? -1 :
+                    (int)((info.dwMajorVersion << 16) | info.dwMinorVersion);
+                s_windowsVersion = version;
+            }
+            return version >= (major << 16 | minor);
+#else
+            return false;
+#endif
+        }
+
+#if TARGET_WINDOWS
+        private static int s_windowsVersion;
+#endif
+
         private static int s_enableUnsafeUTF7Encoding;
         [FeatureSwitchDefinition("System.Text.Encoding.EnableUnsafeUTF7Encoding")]
         public static bool EnableUnsafeUTF7Encoding

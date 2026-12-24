@@ -33,6 +33,14 @@ extern "C" void* PacAuthPtr(void* ptr, void* sp);
 extern "C" void* PacStripPtr(void* ptr);
 #endif // TARGET_ARM64
 
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_95)
+extern "C" void __stdcall CoreCLRLegacyRestoreXmmState(CONTEXT* context);
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_95
+#if defined(TARGET_WINDOWS_95)
+extern "C" BOOL __stdcall CoreCLRLegacyCanContinueContext();
+extern "C" NTSTATUS __stdcall CoreCLRLegacyContinueContext(CONTEXT* context);
+#endif // TARGET_WINDOWS_95
+
 bool ThreadSuspend::s_fSuspendRuntimeInProgress = false;
 
 bool ThreadSuspend::s_fSuspended = false;
@@ -2529,6 +2537,12 @@ int RedirectedHandledJITCaseExceptionFilter(
     // restore last error
     SetLastError(dwLastError);
 
+#if defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_95)
+    // Old native exception frames can omit FP/SIMD state. The Win95 adapter
+    // skips hardware restoration when its software register file is active.
+    CoreCLRLegacyRestoreXmmState(pCtx);
+#endif // TARGET_WINDOWS_NT4 || TARGET_WINDOWS_95
+
     // Resume execution at point where thread was originally redirected
     return EXCEPTION_CONTINUE_EXECUTION;
 }
@@ -2674,7 +2688,12 @@ void __stdcall Thread::RedirectedHandledJITCase(RedirectReason reason)
     }
 
 #ifdef TARGET_X86
+#if defined(TARGET_WINDOWS_95)
+    bool useNativeContinue = !g_pfnRtlRestoreContext && CoreCLRLegacyCanContinueContext();
+    if (!g_pfnRtlRestoreContext && !useNativeContinue)
+#else
     if (!g_pfnRtlRestoreContext)
+#endif // TARGET_WINDOWS_95
     {
         RestoreContextSimulated(pThread, pCtx, &frame, dwLastError);
 
@@ -2694,6 +2713,18 @@ void __stdcall Thread::RedirectedHandledJITCase(RedirectReason reason)
 
     __asan_handle_no_return();
 #ifdef TARGET_X86
+#if defined(TARGET_WINDOWS_95)
+    if (useNativeContinue)
+    {
+        // Unlike an OS exception continuation, this direct resume must remove
+        // this helper's native SEH records before restoring the original ESP.
+        // Keep the full initialized XState context: Win7 CopyContext rejects
+        // copying it into the simulated-resume exception frame.
+        PopSEHRecords((LPVOID)(size_t)pCtx->Esp);
+        CoreCLRLegacyContinueContext(pCtx);
+        EEPOLICY_HANDLE_FATAL_ERROR(COR_E_EXECUTIONENGINE);
+    }
+#endif // TARGET_WINDOWS_95
     g_pfnRtlRestoreContext(pCtx, NULL);
 #else
     RtlRestoreContext(pCtx, NULL);

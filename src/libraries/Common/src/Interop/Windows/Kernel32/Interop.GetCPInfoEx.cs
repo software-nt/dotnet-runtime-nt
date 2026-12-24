@@ -1,6 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -59,6 +60,10 @@ internal static partial class Interop
             return count;
         }
 
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [LibraryImport(Libraries.Kernel32, EntryPoint = "GetACP")]
+        private static unsafe partial uint GetLegacyACP();
+
         internal static bool TryGetACPCodePage(out int codePage)
         {
             // Note: GetACP is not available in the Windows Store Profile, but calling
@@ -67,6 +72,14 @@ internal static partial class Interop
             // SAFETY: To be audited
             unsafe
             {
+                // NT4 has GetACP but no GetCPInfoExW. Keep the normal API for modern
+                // Windows, including the Windows Store profile described below.
+                if (Environment.OSVersion.Platform == PlatformID.Win32NT && Environment.OSVersion.Version.Major < 5)
+                {
+                    codePage = (int)GetLegacyACP();
+                    return true;
+                }
+
                 if (GetCPInfoExW(CP_ACP, 0, &cpInfo) != BOOL.FALSE)
                 {
                     codePage = (int)cpInfo.CodePage;

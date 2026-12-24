@@ -100,7 +100,9 @@ namespace System.IO.Enumeration
         {
             // We need to initialize the directory handle up front to ensure
             // we immediately throw IO exceptions for missing directory/etc.
-            if (UseWin32DirectoryEnumeration)
+            if (UseWin32DirectoryEnumeration ||
+                (!AppContext.TryGetSwitch("System.IO.UseWin32DirectoryEnumeration", out _) &&
+                 LocalAppContextSwitches.IsLegacyWindows9xPlatform))
             {
                 // Win9x cannot open an NT directory handle for NtQueryDirectoryFile.
                 _win32Find = new Win32FindState();

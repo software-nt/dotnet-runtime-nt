@@ -38,6 +38,10 @@
     <MakeDir Directories="$(OutputPath)" />
 
     <ItemGroup>
+      <!-- Win95/98 need the helper beside the muxer, even on a modern host. -->
+      <FilesToPublish Include="$(CoreCLRArtifactsPath)/win95_xmm.dll"
+            Destination="$(OutputPath)win95_xmm.dll"
+            Condition="'$(LegacyWindowsHost)' == 'win_95'" />
       <FilesToPublish Include="$(DotNetHostBinDir)\dotnet$(ExeSuffix)"
             Destination="$(OutputPath)dotnet$(ExeSuffix)" />
       <FilesToPublish Include="$(InstallerProjectRoot)pkg\THIRD-PARTY-NOTICES.TXT"

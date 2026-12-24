@@ -10,6 +10,10 @@
 #include <ShlObj.h>
 #include <ctime>
 
+#ifdef TARGET_WINDOWS_WIN95_HOST
+#include "Win95Utf8.h"
+#endif // TARGET_WINDOWS_WIN95_HOST
+
 namespace
 {
     typedef DWORD(WINAPI *get_temp_path_func_ptr)(DWORD buffer_len, LPWSTR buffer);

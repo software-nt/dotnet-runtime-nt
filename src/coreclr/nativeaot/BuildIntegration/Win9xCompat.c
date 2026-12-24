@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <tlhelp32.h>
+#include <winternl.h>
 
 #ifdef WIN95_NATIVE_AOT
 #include "Win95Thread.h"
@@ -421,8 +422,28 @@ THUNK(void, FlushProcessWriteBuffers, 0, (void))
         Sleep(0);
     if (page == NULL) {
         page = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        if (page == NULL || !VirtualLock(page, 4096))
+        BOOL locked = page != NULL && VirtualLock(page, 4096);
+        if (!locked && page != NULL && GetLastError() == ERROR_WORKING_SET_QUOTA) {
+            /* Older NT can exhaust the small locked-page quota after startup.
+               Reserve one more page before retrying; the barrier still needs a locked page. */
+            typedef BOOL (WINAPI *get_working_set_fn)(HANDLE, SIZE_T *, SIZE_T *);
+            typedef BOOL (WINAPI *set_working_set_fn)(HANDLE, SIZE_T, SIZE_T);
+            get_working_set_fn get_working_set = (get_working_set_fn)kernel_proc("GetProcessWorkingSetSize");
+            set_working_set_fn set_working_set = (set_working_set_fn)kernel_proc("SetProcessWorkingSetSize");
+            SIZE_T minimum, maximum;
+            HANDLE process = GetCurrentProcess();
+            if (get_working_set != NULL && set_working_set != NULL &&
+                get_working_set(process, &minimum, &maximum) && minimum <= (SIZE_T)-1 - 4096) {
+                minimum += 4096;
+                if (maximum < minimum) {
+                    maximum = minimum;
+                }
+                locked = set_working_set(process, minimum, maximum) && VirtualLock(page, 4096);
+            }
+        }
+        if (!locked) {
             TerminateProcess(GetCurrentProcess(), 1);
+        }
     }
     DWORD old;
     if (!VirtualProtect(page, 4096, PAGE_READONLY, &old) ||
@@ -667,6 +688,12 @@ THUNK(HRESULT, CoGetApartmentType, 8, (int *type, int *qualifier))
 
 static BOOL is_process_import(const char *name)
 {
+    /* NT's process loader retains NTDLL even when the Win9x-compatible main
+       executable cannot import it. Windows 9x has no native NTDLL module. */
+    if (!is_win9x() && lstrcmpiA(name, "ntdll.dll") == 0) {
+        return TRUE;
+    }
+
     const BYTE *image = (const BYTE *)GetModuleHandleA(NULL);
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
     const IMAGE_NT_HEADERS *pe = (const IMAGE_NT_HEADERS *)(image + dos->e_lfanew);
@@ -729,7 +756,25 @@ static BOOL resident_system_library_path(const wchar_t *name, char *path)
     memcpy(expected + system_length, leaf, length + extension_length + 1);
 
     DWORD loaded_length = GetModuleFileNameA(module, path, MAX_PATH);
-    return loaded_length != 0 && loaded_length < MAX_PATH && lstrcmpiA(path, expected) == 0;
+    if (loaded_length == 0 || loaded_length >= MAX_PATH) {
+        return FALSE;
+    }
+    if (lstrcmpiA(path, expected) == 0) {
+        return TRUE;
+    }
+
+    /* On XP x64, x86 kernel32 is resident in SysWOW64 rather than System32.
+       Query that OS directory dynamically; it is absent on Windows 9x. */
+    typedef UINT (WINAPI *wow64_directory_fn)(char *, UINT);
+    wow64_directory_fn directory = (wow64_directory_fn)kernel_proc("GetSystemWow64DirectoryA");
+    system_length = directory == NULL ? 0 : directory(expected, MAX_PATH);
+    if (system_length == 0 || system_length >= MAX_PATH ||
+        length + extension_length + 2 > MAX_PATH - system_length) {
+        return FALSE;
+    }
+    expected[system_length++] = '\\';
+    memcpy(expected + system_length, leaf, length + extension_length + 1);
+    return lstrcmpiA(path, expected) == 0;
 }
 
 THUNK(HMODULE, LoadLibraryExW, 12, (const wchar_t *name, HANDLE file, DWORD flags))
@@ -903,6 +948,13 @@ THUNK(BOOL, GlobalMemoryStatusEx, 4, (MEMORYSTATUSEX *memory))
     if (memory->dwLength != sizeof(*memory)) {
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
+    }
+
+    // The 32-bit fallback cannot represent all memory on newer Windows hosts.
+    typedef BOOL (WINAPI *memory_status_ex_fn)(MEMORYSTATUSEX *);
+    memory_status_ex_fn native = (memory_status_ex_fn)kernel_proc("GlobalMemoryStatusEx");
+    if (native != NULL) {
+        return native(memory);
     }
 
     MEMORYSTATUS legacy;
@@ -1122,6 +1174,67 @@ THUNK(BOOL, SetFileAttributesW, 8, (const wchar_t *name, DWORD attributes))
     return ansi_path(name, ansi, sizeof(ansi)) && SetFileAttributesA(ansi, attributes);
 }
 
+THUNK(BOOL, FlushViewOfFile, 8, (const void *address, SIZE_T bytes))
+{
+    typedef BOOL (WINAPI *native_fn)(const void *, SIZE_T);
+    native_fn native = (native_fn)kernel_proc("FlushViewOfFile");
+    BOOL result = native(address, bytes);
+    if (!result) {
+        DWORD error = GetLastError();
+        if (error == ERROR_INVALID_ADDRESS && bytes != 0 && is_win9x()) {
+            MEMORY_BASIC_INFORMATION info;
+            // Win98 reports MEM_PRIVATE for these file-backed views.
+            if (VirtualQuery(address, &info, sizeof(info)) == sizeof(info) && info.State == MEM_COMMIT &&
+                (info.Type == MEM_MAPPED || info.Type == MEM_PRIVATE)) {
+                ULONG_PTR start = (ULONG_PTR)address;
+                ULONG_PTR region = (ULONG_PTR)info.BaseAddress;
+                if (start >= region && start - region < info.RegionSize && bytes <= info.RegionSize - (start - region)) {
+                    // Win9x rejects a page-rounded tail beyond the backing file's
+                    // EOF. A whole-view flush includes the real mapped file bytes.
+                    return native(address, 0);
+                }
+            }
+        }
+        SetLastError(error);
+    }
+    return result;
+}
+
+// Win9x exports a Unicode stub here. Native SDK directory discovery uses this
+// entry point, so convert even when GetProcAddress finds the system export.
+THUNK(DWORD, GetFileAttributesW, 4, (const wchar_t *name))
+{
+    if (!is_win9x()) {
+        typedef DWORD (WINAPI *get_attributes_fn)(const wchar_t *);
+        get_attributes_fn native = (get_attributes_fn)kernel_proc("GetFileAttributesW");
+        return native(name);
+    }
+    // Win9x rejects repeated separators used by SDK exclusions (obj\\/**).
+    // Normalize wide characters before ANSI conversion to preserve DBCS bytes.
+    wchar_t normalized[MAX_PATH * 2];
+    unsigned int used = 0;
+    for (unsigned int index = 0; name[index] != 0; index++) {
+        wchar_t value = name[index];
+        if (value == L'/' || value == L'\\') {
+            value = L'\\';
+            if (used != 0 && normalized[used - 1] == value && !(used == 1 && index == 1)) {
+                continue;
+            }
+        }
+        if (used + 1 >= sizeof(normalized) / sizeof(normalized[0])) {
+            SetLastError(ERROR_FILENAME_EXCED_RANGE);
+            return INVALID_FILE_ATTRIBUTES;
+        }
+        normalized[used++] = value;
+    }
+    normalized[used] = 0;
+    char ansi[MAX_PATH * 2];
+    if (!ansi_path(normalized, ansi, sizeof(ansi))) {
+        return INVALID_FILE_ATTRIBUTES;
+    }
+    return GetFileAttributesA(ansi);
+}
+
 THUNK(BOOL, GetFileAttributesExW, 12, (const wchar_t *name, GET_FILEEX_INFO_LEVELS level, void *info))
 {
     if (!is_win9x()) {
@@ -1155,7 +1268,28 @@ THUNK(HANDLE, FindFirstFileExW, 24, (const wchar_t *name, FINDEX_INFO_LEVELS inf
     if (!is_win9x()) {
         typedef HANDLE (WINAPI *find_first_fn)(const wchar_t *, FINDEX_INFO_LEVELS, void *, FINDEX_SEARCH_OPS, void *, DWORD);
         find_first_fn native = (find_first_fn)kernel_proc("FindFirstFileExW");
-        return native(name, info_level, output, operation, filter, flags);
+        HANDLE find;
+        if (native != NULL) {
+            find = native(name, info_level, output, operation, filter, flags);
+            if (find != INVALID_HANDLE_VALUE || info_level != FindExInfoBasic || GetLastError() != ERROR_INVALID_PARAMETER) {
+                return find;
+            }
+            // NT4/2000/XP do not support the newer basic information level.
+            find = native(name, FindExInfoStandard, output, operation, filter, flags);
+        } else {
+            if ((info_level != FindExInfoStandard && info_level != FindExInfoBasic) ||
+                operation != FindExSearchNameMatch || filter != NULL || flags != 0) {
+                SetLastError(ERROR_NOT_SUPPORTED);
+                return INVALID_HANDLE_VALUE;
+            }
+            typedef HANDLE (WINAPI *find_classic_fn)(const WCHAR *, WIN32_FIND_DATAW *);
+            find_classic_fn classic = (find_classic_fn)kernel_proc("FindFirstFileW");
+            find = classic(name, output);
+        }
+        if (find != INVALID_HANDLE_VALUE && info_level == FindExInfoBasic) {
+            ((WIN32_FIND_DATAW *)output)->cAlternateFileName[0] = 0;
+        }
+        return find;
     }
 
     if ((info_level != FindExInfoStandard && info_level != FindExInfoBasic) ||
@@ -1182,6 +1316,161 @@ THUNK(HANDLE, FindFirstFileExW, 24, (const wchar_t *name, FINDEX_INFO_LEVELS inf
         return INVALID_HANDLE_VALUE;
     }
     return find;
+}
+
+THUNK(HANDLE, FindFirstFileW, 8, (const WCHAR *name, WIN32_FIND_DATAW *output))
+{
+    if (!is_win9x()) {
+        typedef HANDLE (WINAPI *native_fn)(const WCHAR *, WIN32_FIND_DATAW *);
+        native_fn native = (native_fn)kernel_proc("FindFirstFileW");
+        return native(name, output);
+    }
+    return FindFirstFileExW(name, FindExInfoStandard, output, FindExSearchNameMatch, NULL, 0);
+}
+
+static BOOL win9x_path_separator(WCHAR value)
+{
+    return value == L'\\' || value == L'/';
+}
+
+/* Win95/98 have no usable GetLongPathNameW. Query directory entries instead of assuming that
+   every short name contains a tilde. Keep relative paths relative and build the
+   result separately so callers may use the same input and output buffer. */
+static DWORD win9x_expand_long_path(const WCHAR *name, WCHAR *buffer, DWORD capacity)
+{
+    const DWORD limit = MAX_PATH;
+    if (name == NULL || name[0] == 0) {
+        SetLastError(ERROR_PATH_NOT_FOUND);
+        return 0;
+    }
+    DWORD length = 0;
+    while (length < limit && name[length] != 0) {
+        length++;
+    }
+    if (length == limit) {
+        SetLastError(ERROR_FILENAME_EXCED_RANGE);
+        return 0;
+    }
+
+    DWORD root = 0;
+    DWORD unc = 0;
+    if (length >= 2 && win9x_path_separator(name[0]) && win9x_path_separator(name[1])) {
+        unc = 2;
+        if (length >= 4 && name[2] == L'?' && win9x_path_separator(name[3])) {
+            if (length >= 7 && name[5] == L':' && win9x_path_separator(name[6])) {
+                root = 7;
+                unc = 0;
+            } else if (length >= 8 && (name[4] == L'U' || name[4] == L'u') &&
+                (name[5] == L'N' || name[5] == L'n') && (name[6] == L'C' || name[6] == L'c') &&
+                win9x_path_separator(name[7])) {
+                unc = 8;
+            } else {
+                SetLastError(ERROR_NOT_SUPPORTED);
+                return 0;
+            }
+        }
+        if (unc != 0) {
+            root = unc;
+            for (int part = 0; part < 2; part++) {
+                DWORD start = root;
+                while (root < length && !win9x_path_separator(name[root])) {
+                    root++;
+                }
+                if (root == start) {
+                    SetLastError(ERROR_BAD_PATHNAME);
+                    return 0;
+                }
+                if (root < length) {
+                    root++;
+                }
+            }
+        }
+    } else if (length >= 2 && name[1] == L':') {
+        root = length >= 3 && win9x_path_separator(name[2]) ? 3 : 2;
+    } else if (win9x_path_separator(name[0])) {
+        root = 1;
+    }
+
+    HANDLE heap = GetProcessHeap();
+    WCHAR *expanded = HeapAlloc(heap, 0, limit * sizeof(WCHAR));
+    if (expanded == NULL) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    }
+    memcpy(expanded, name, root * sizeof(WCHAR));
+    DWORD used = root;
+    DWORD cursor = root;
+    DWORD error = ERROR_SUCCESS;
+    while (cursor < length) {
+        if (win9x_path_separator(name[cursor])) {
+            if (used + 1 >= limit) {
+                error = ERROR_FILENAME_EXCED_RANGE;
+                break;
+            }
+            expanded[used++] = name[cursor++];
+            continue;
+        }
+        DWORD start = cursor;
+        while (cursor < length && !win9x_path_separator(name[cursor])) {
+            if (name[cursor] == L'*' || name[cursor] == L'?') {
+                error = ERROR_INVALID_NAME;
+                break;
+            }
+            cursor++;
+        }
+        DWORD count = cursor - start;
+        if (error != ERROR_SUCCESS || count >= limit - used) {
+            if (error == ERROR_SUCCESS) {
+                error = ERROR_FILENAME_EXCED_RANGE;
+            }
+            break;
+        }
+        memcpy(expanded + used, name + start, count * sizeof(WCHAR));
+        expanded[used + count] = 0;
+        BOOL dot = name[start] == L'.' && (count == 1 || (count == 2 && name[start + 1] == L'.'));
+        if (!dot) {
+            WIN32_FIND_DATAW data;
+            HANDLE search = FindFirstFileW(expanded, &data);
+            if (search == INVALID_HANDLE_VALUE) {
+                error = GetLastError();
+                break;
+            }
+            FindClose(search);
+            count = (DWORD)lstrlenW(data.cFileName);
+            if (count >= limit - used) {
+                error = ERROR_FILENAME_EXCED_RANGE;
+                break;
+            }
+            memcpy(expanded + used, data.cFileName, count * sizeof(WCHAR));
+        }
+        used += count;
+    }
+    expanded[used] = 0;
+    if (error == ERROR_SUCCESS && GetFileAttributesW(expanded) == INVALID_FILE_ATTRIBUTES) {
+        error = GetLastError();
+    }
+    DWORD result = 0;
+    if (error == ERROR_SUCCESS) {
+        result = used + 1;
+        if (buffer != NULL && capacity > used) {
+            memcpy(buffer, expanded, (used + 1) * sizeof(WCHAR));
+            result = used;
+        }
+    }
+    HeapFree(heap, 0, expanded);
+    SetLastError(error);
+    return result;
+}
+
+THUNK(DWORD, GetLongPathNameW, 12, (const WCHAR *name, WCHAR *buffer, DWORD capacity))
+{
+    typedef DWORD (WINAPI *native_fn)(const WCHAR *, WCHAR *, DWORD);
+    native_fn native = (native_fn)kernel_proc("GetLongPathNameW");
+    if (!is_win9x() && native != NULL) {
+        return native(name, buffer, capacity);
+    }
+    // This expands DOS aliases within MAX_PATH; it does not add long-path support.
+    return win9x_expand_long_path(name, buffer, capacity);
 }
 
 THUNK(BOOL, FindNextFileW, 8, (HANDLE find, WIN32_FIND_DATAW *output))
@@ -1335,6 +1624,13 @@ THUNK(DWORD, GetModuleFileNameW, 12, (HMODULE module, wchar_t *buffer, DWORD cap
 
 THUNK(DWORD, GetFullPathNameW, 16, (const wchar_t *name, DWORD capacity, wchar_t *buffer, wchar_t **part))
 {
+    if (!is_win9x()) {
+        // NT's Unicode API retains paths that cannot be represented by the
+        // ANSI fallback, including long runtime-pack paths on Windows 2000.
+        typedef DWORD (WINAPI *get_full_path_fn)(const wchar_t *, DWORD, wchar_t *, wchar_t **);
+        get_full_path_fn native = (get_full_path_fn)kernel_proc("GetFullPathNameW");
+        return native(name, capacity, buffer, part);
+    }
     char ansi[MAX_PATH * 2], full[MAX_PATH * 2], *file = NULL;
     if (!ansi_path(name, ansi, sizeof(ansi))) {
         return 0;
@@ -1441,7 +1737,40 @@ THUNK(BOOL, SetFileInformationByHandle, 16, (HANDLE file, FILE_INFO_BY_HANDLE_CL
     if (!is_win9x()) {
         typedef BOOL (WINAPI *set_file_info_fn)(HANDLE, FILE_INFO_BY_HANDLE_CLASS, void *, DWORD);
         set_file_info_fn native = (set_file_info_fn)kernel_proc("SetFileInformationByHandle");
-        return native(file, type, info, size);
+        if (native != NULL) {
+            return native(file, type, info, size);
+        }
+
+        /* NT 4/2000/XP lack the Win32 export, but support these native
+           information classes without changing the shared file position. */
+        FILE_INFORMATION_CLASS nt_type;
+        if (type == FileEndOfFileInfo && size >= sizeof(FILE_END_OF_FILE_INFO)) {
+            nt_type = FileEndOfFileInformation;
+        } else if (type == FileAllocationInfo && size >= sizeof(FILE_ALLOCATION_INFO)) {
+            nt_type = FileAllocationInformation;
+        } else if (type == FileBasicInfo && size >= sizeof(FILE_BASIC_INFO)) {
+            nt_type = FileBasicInformation;
+        } else {
+            SetLastError(ERROR_NOT_SUPPORTED);
+            return FALSE;
+        }
+
+        typedef NTSTATUS (NTAPI *nt_set_info_fn)(HANDLE, IO_STATUS_BLOCK *, void *, ULONG, FILE_INFORMATION_CLASS);
+        typedef ULONG (NTAPI *nt_status_error_fn)(NTSTATUS);
+        HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+        nt_set_info_fn set_info = ntdll == NULL ? NULL : (nt_set_info_fn)GetProcAddress(ntdll, "NtSetInformationFile");
+        nt_status_error_fn status_error = ntdll == NULL ? NULL : (nt_status_error_fn)GetProcAddress(ntdll, "RtlNtStatusToDosError");
+        if (set_info == NULL || status_error == NULL) {
+            SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+            return FALSE;
+        }
+        IO_STATUS_BLOCK status_block;
+        NTSTATUS status = set_info(file, &status_block, info, size, nt_type);
+        if (status < 0) {
+            SetLastError(status_error(status));
+            return FALSE;
+        }
+        return TRUE;
     }
 
     if (type == FileEndOfFileInfo && size >= sizeof(FILE_END_OF_FILE_INFO)) {
@@ -1517,6 +1846,10 @@ static BOOL toolhelp_process_wide(HANDLE snapshot, PROCESSENTRY32W *wide, BOOL f
     if (!is_win9x()) {
         typedef BOOL (WINAPI *process_entry_fn)(HANDLE, PROCESSENTRY32W *);
         process_entry_fn native = (process_entry_fn)kernel_proc(first ? "Process32FirstW" : "Process32NextW");
+        if (native == NULL) {
+            SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+            return FALSE;
+        }
         return native(snapshot, wide);
     }
 
@@ -1531,7 +1864,15 @@ static BOOL toolhelp_process_wide(HANDLE snapshot, PROCESSENTRY32W *wide, BOOL f
     if (!first) {
         ansi.th32ProcessID = wide->th32ProcessID;
     }
-    if (!(first ? Process32First(snapshot, &ansi) : Process32Next(snapshot, &ansi))) {
+    // NT4 has no Tool Help exports, so even the Win9x-only ANSI path must
+    // resolve them dynamically to keep this compatibility module loadable.
+    typedef BOOL (WINAPI *process_entry_ansi_fn)(HANDLE, PROCESSENTRY32 *);
+    process_entry_ansi_fn native = (process_entry_ansi_fn)kernel_proc(first ? "Process32First" : "Process32Next");
+    if (native == NULL) {
+        SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+        return FALSE;
+    }
+    if (!native(snapshot, &ansi)) {
         return FALSE;
     }
 
@@ -2376,6 +2717,26 @@ THUNK(SOCKET, WSASocketW, 24, (int family, int type, int protocol, WSAPROTOCOL_I
         return INVALID_SOCKET;
     }
 
+    // NT4 can ignore the new flag; NT5 rejects it. Both require an explicit
+    // inheritance update, even when this binary uses the Win9x profile.
+    DWORD version = GetVersion() & 0x800000ffu;
+    if ((version == 4 || version == 5) && (flags & WSA_FLAG_NO_HANDLE_INHERIT)) {
+        typedef int (WSAAPI *close_socket_fn)(SOCKET);
+        close_socket_fn close_socket = (close_socket_fn)GetProcAddress(winsock, "closesocket");
+        if (close_socket == NULL) {
+            SetLastError(WSAEOPNOTSUPP);
+            return INVALID_SOCKET;
+        }
+        SOCKET socket = create_socket(family, type, protocol, info, group, flags & ~WSA_FLAG_NO_HANDLE_INHERIT);
+        if (socket == INVALID_SOCKET || SetHandleInformation((HANDLE)socket, HANDLE_FLAG_INHERIT, 0)) {
+            return socket;
+        }
+        DWORD error = GetLastError();
+        close_socket(socket);
+        SetLastError(error);
+        return INVALID_SOCKET;
+    }
+
     SOCKET socket = create_socket(family, type, protocol, info, group, flags);
     if (socket != INVALID_SOCKET || !(flags & WSA_FLAG_NO_HANDLE_INHERIT) || GetLastError() != WSAEINVAL ||
         !is_win9x()) {
@@ -2397,6 +2758,31 @@ THUNK(SOCKET, WSASocketW, 24, (int family, int type, int protocol, WSAPROTOCOL_I
     if (error == ERROR_CALL_NOT_IMPLEMENTED && info == NULL && group == 0 && win9x_local_socket(winsock, socket)) {
         return socket;
     }
+    close_socket(socket);
+    SetLastError(error);
+    return INVALID_SOCKET;
+}
+
+THUNK(SOCKET, accept, 12, (SOCKET listen_socket, struct sockaddr *address, int *length))
+{
+    typedef SOCKET (WSAAPI *accept_fn)(SOCKET, struct sockaddr *, int *);
+    typedef int (WSAAPI *close_socket_fn)(SOCKET);
+    HMODULE winsock = GetModuleHandleA("ws2_32.dll");
+    accept_fn native = (accept_fn)GetProcAddress(winsock, "accept");
+    close_socket_fn close_socket = (close_socket_fn)GetProcAddress(winsock, "closesocket");
+    if (native == NULL || close_socket == NULL) {
+        SetLastError(WSAEOPNOTSUPP);
+        return INVALID_SOCKET;
+    }
+    SOCKET socket = native(listen_socket, address, length);
+    DWORD version = GetVersion() & 0x800000ffu;
+    // Old NT can return inheritable sockets from a non-inheritable listener.
+    // Win9x retains its separate socket-provider behavior; newer NT uses native accept.
+    if (socket == INVALID_SOCKET || (version != 4 && version != 5) ||
+        SetHandleInformation((HANDLE)socket, HANDLE_FLAG_INHERIT, 0)) {
+        return socket;
+    }
+    DWORD error = GetLastError();
     close_socket(socket);
     SetLastError(error);
     return INVALID_SOCKET;

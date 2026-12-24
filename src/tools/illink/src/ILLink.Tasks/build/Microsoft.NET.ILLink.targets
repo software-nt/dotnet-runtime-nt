@@ -19,6 +19,7 @@ Copyright (c) .NET Foundation. All rights reserved.
     <!-- Used to enable incremental build for the ILLink target. -->
     <_LinkSemaphore>$(IntermediateLinkDir.TrimEnd('\/')).semaphore</_LinkSemaphore>
     <_TrimmerFeatureSettingsStamp>$(_LinkSemaphore).features</_TrimmerFeatureSettingsStamp>
+    <_ILLinkTaskFactory Condition="'$(_ILLinkTaskFactory)' == ''">TaskHostFactory</_ILLinkTaskFactory>
   </PropertyGroup>
 
   <ItemGroup>
@@ -147,7 +148,7 @@ Copyright (c) .NET Foundation. All rights reserved.
     <Delete Files="$(_LinkSemaphore)" />
   </Target>
 
-  <UsingTask TaskName="ILLink" AssemblyFile="$(ILLinkTasksAssembly)" Condition="'$(ILLinkTasksAssembly)' != ''" TaskFactory="TaskHostFactory" />
+  <UsingTask TaskName="ILLink" AssemblyFile="$(ILLinkTasksAssembly)" Condition="'$(ILLinkTasksAssembly)' != ''" TaskFactory="$(_ILLinkTaskFactory)" />
   <!-- Feature switch values can change without any file input changing. Keep the stamp
        alongside the semaphore, outside the output directory that ILLink recreates.
        Project instances that trim into the same directory can add the same settings in a
@@ -377,7 +378,7 @@ Copyright (c) .NET Foundation. All rights reserved.
     Compute the set of inputs to ILLink.
     ============================================================
     -->
-  <UsingTask TaskName="ComputeManagedAssemblies" AssemblyFile="$(ILLinkTasksAssembly)" Condition="'$(ILLinkTasksAssembly)' != ''" TaskFactory="TaskHostFactory" />
+  <UsingTask TaskName="ComputeManagedAssemblies" AssemblyFile="$(ILLinkTasksAssembly)" Condition="'$(ILLinkTasksAssembly)' != ''" TaskFactory="$(_ILLinkTaskFactory)" />
   <Target Name="_ComputeManagedAssemblyToLink" DependsOnTargets="_PrepareTrimConfiguration">
 
     <!-- NB: There should not be non-managed assemblies in this list, but we still give the ILLink a chance to

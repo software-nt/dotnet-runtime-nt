@@ -7,6 +7,10 @@ namespace System.Runtime.InteropServices
 {
     public partial struct GCHandle
     {
+        // SAFETY: Reads immutable native runtime configuration without managed locks.
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern safe bool GetUseExplicitGCHandleChecks();
+
         internal static IntPtr AllocHandle(object? value, GCHandleType type)
         {
             IntPtr handle = TryAlloc(value, type);

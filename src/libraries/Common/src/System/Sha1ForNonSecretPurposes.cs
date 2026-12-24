@@ -83,6 +83,16 @@ namespace System
             _pos = 0;
         }
 
+        public readonly Sha1ForNonSecretPurposes Clone()
+        {
+            Sha1ForNonSecretPurposes clone = this;
+            if (_w is not null)
+            {
+                clone._w = (uint[])_w.Clone();
+            }
+            return clone;
+        }
+
         private static void Start(Span<uint> w)
         {
             w[80] = 0x67452301;

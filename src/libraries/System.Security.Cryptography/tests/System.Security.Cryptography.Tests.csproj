@@ -22,6 +22,9 @@
     <XUnitSingleThreadedMode>true</XUnitSingleThreadedMode>
     <XUnitUseRandomizedTestOrderer>true</XUnitUseRandomizedTestOrderer>
   </PropertyGroup>
+  <ItemGroup Condition="'$(TestLegacyManagedHashing)' == 'true'">
+    <RuntimeHostConfigurationOption Include="System.Security.Cryptography.UseLegacyManagedHashing" Value="true" />
+  </ItemGroup>
   <Import Project="$(CommonPath)System\Security\Cryptography\Asn1\AsnXml.targets" />
   <Import Project="$(CommonPath)System\Security\Cryptography\AsnWriter\System.Security.Cryptography.AsnWriter.Shared.projitems" />
   <ItemGroup>
@@ -634,6 +637,7 @@
     <Compile Include="HmacSha3_512Tests.cs" />
     <Compile Include="HmacTests.cs" />
     <Compile Include="IncrementalHashTests.cs" />
+    <Compile Include="LegacyManagedHashingTests.cs" />
     <Compile Include="InvalidUsageTests.cs" />
     <Compile Include="KeyedHashAlgorithmTests.cs" />
     <Compile Include="KmacTestDriver.cs" />

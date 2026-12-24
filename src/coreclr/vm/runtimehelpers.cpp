@@ -262,6 +262,7 @@ static const Entry s_RuntimeHelpers[] =
     DllImportEntry(GCHandle_GetTargetWithBridgeWait)
 #endif // FEATURE_JAVAMARSHAL
     DllImportEntry(GCHandle_GetTargetWithDebugValidation)
+    DllImportEntry(GCHandle_GetUseExplicitGCHandleChecks)
     DllImportEntry(GCHandle_SetTarget)
     DllImportEntry(GCHandle_TryAlloc)
     DllImportEntry(GCHandle_TryFree)

@@ -355,12 +355,22 @@ namespace System.Security.Cryptography
     internal readonly struct LiteHash : ILiteHash
     {
         private readonly SafeBCryptHashHandle _hashHandle;
+        private readonly HashProvider? _managedHashProvider;
         private readonly int _hashSizeInBytes;
 
         public int HashSizeInBytes => _hashSizeInBytes;
 
         internal LiteHash(string algorithm)
         {
+            if (HashProviderDispenser.UseLegacyManagedHashing(algorithm))
+            {
+                _managedHashProvider = HashProviderDispenser.CreateHashProvider(algorithm);
+                _hashSizeInBytes = _managedHashProvider.HashSizeInBytes;
+                _hashHandle = null!;
+                return;
+            }
+
+            _managedHashProvider = null;
 
             BCryptOpenAlgorithmProviderFlags algorithmFlags =
                 BCryptOpenAlgorithmProviderFlags.None;
@@ -398,6 +408,12 @@ namespace System.Security.Cryptography
 
         public void Append(ReadOnlySpan<byte> data)
         {
+            if (_managedHashProvider is not null)
+            {
+                _managedHashProvider.AppendHashData(data);
+                return;
+            }
+
             if (data.IsEmpty)
             {
                 return;
@@ -418,6 +434,11 @@ namespace System.Security.Cryptography
 
         public int Finalize(Span<byte> destination)
         {
+            if (_managedHashProvider is not null)
+            {
+                return _managedHashProvider.FinalizeHashAndReset(destination);
+            }
+
             Debug.Assert(destination.Length >= _hashSizeInBytes, $"{destination.Length} >= {_hashSizeInBytes}");
 
             NTSTATUS ntStatus;
@@ -437,7 +458,14 @@ namespace System.Security.Cryptography
 
         public void Dispose()
         {
-            _hashHandle.Dispose();
+            if (_managedHashProvider is not null)
+            {
+                _managedHashProvider.Dispose();
+            }
+            else
+            {
+                _hashHandle.Dispose();
+            }
         }
     }
 

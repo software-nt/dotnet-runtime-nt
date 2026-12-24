@@ -14,6 +14,10 @@
 
 #include <minipal/utils.h>
 
+#ifdef TARGET_WINDOWS_WIN95_HOST
+#include "Win95Utf8.h"
+#endif // TARGET_WINDOWS_WIN95_HOST
+
 // Long-path extended-syntax prefixes for Windows paths.
 #define EXTENDED_PATH_PREFIX     _X("\\\\?\\")       // "\\?\" (also covers "\\?\UNC\")
 #define UNC_EXTENDED_PATH_PREFIX _X("\\\\?\\UNC\\")  // "\\?\UNC\"
@@ -531,7 +535,19 @@ bool pal_load_library(const pal_char_t* path, pal_dll_t* dll)
         load_path = full;
     }
 
-    HMODULE library = LoadLibraryExW(load_path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    DWORD load_flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+#ifdef TARGET_WINDOWS_LEGACY_HOST
+    // Older NT cannot express the restricted dependency search. Only reuse a
+    // module already resident at this exact absolute path; its startup import
+    // retains both its dependencies and its native TLS for the process lifetime.
+    // Unknown modules retain the compatibility adapter's explicit failure.
+    if (GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "AddDllDirectory") == NULL &&
+        GetModuleHandleW(load_path) != NULL)
+    {
+        load_flags = 0;
+    }
+#endif // TARGET_WINDOWS_LEGACY_HOST
+    HMODULE library = LoadLibraryExW(load_path, NULL, load_flags);
     if (library == NULL)
     {
         DWORD error_code = GetLastError();
@@ -545,13 +561,22 @@ bool pal_load_library(const pal_char_t* path, pal_dll_t* dll)
     }
 
     // Pin the module so it is never unloaded (pal_unload_library is a no-op on Windows).
-    HMODULE pinned;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, load_path, &pinned))
+    bool can_pin = true;
+#ifdef TARGET_WINDOWS_LEGACY_HOST
+    // Pre-XP NT cannot pin modules. Retain the LoadLibrary reference for the
+    // host's process lifetime instead; pal_unload_library is a no-op on Windows.
+    can_pin = GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetModuleHandleExW") != NULL;
+#endif // TARGET_WINDOWS_LEGACY_HOST
+    if (can_pin)
     {
-        trace_error(_X("Failed to pin library [%s] in [pal_load_library]"), load_path);
-        FreeLibrary(library);
-        free(full);
-        return false;
+        HMODULE pinned;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, load_path, &pinned))
+        {
+            trace_error(_X("Failed to pin library [%s] in [pal_load_library]"), load_path);
+            FreeLibrary(library);
+            free(full);
+            return false;
+        }
     }
 
     if (trace_is_enabled())

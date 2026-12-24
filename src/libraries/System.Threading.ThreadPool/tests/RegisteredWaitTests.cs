@@ -397,6 +397,48 @@ namespace System.Threading.ThreadPools.Tests
             Assert.False(timedOut);
         }
 
+        [ConditionalTheory(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
+        [InlineData(false)]
+        [InlineData(true)]
+        public static void MultipleRegistrationsForSameWaitObject(bool useUnsafe)
+        {
+            using RemoteInvokeHandle remote = RemoteExecutor.Invoke(static unsafeValue =>
+            {
+                bool unsafeRegistration = bool.Parse(unsafeValue);
+                using var signal = new ManualResetEvent(false);
+                using var firstDone = new ManualResetEvent(false);
+                using var secondDone = new ManualResetEvent(false);
+                int timedOutCallbacks = 0;
+                WaitOrTimerCallback callback = (state, timedOut) =>
+                {
+                    if (timedOut)
+                    {
+                        Interlocked.Increment(ref timedOutCallbacks);
+                    }
+                    ((EventWaitHandle)state).Set();
+                };
+
+                RegisteredWaitHandle Register(EventWaitHandle done) => unsafeRegistration
+                    ? ThreadPool.UnsafeRegisterWaitForSingleObject(signal, callback, done, UnexpectedTimeoutMilliseconds, true)
+                    : ThreadPool.RegisterWaitForSingleObject(signal, callback, done, UnexpectedTimeoutMilliseconds, true);
+
+                RegisteredWaitHandle first = Register(firstDone);
+                RegisteredWaitHandle second = Register(secondDone);
+                try
+                {
+                    signal.Set();
+                    firstDone.CheckedWait();
+                    secondDone.CheckedWait();
+                    Assert.Equal(0, timedOutCallbacks);
+                }
+                finally
+                {
+                    first.Unregister(null);
+                    second.Unregister(null);
+                }
+            }, useUnsafe.ToString());
+        }
+
         [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
         public static void CanRegisterMoreThan64Waits()
         {

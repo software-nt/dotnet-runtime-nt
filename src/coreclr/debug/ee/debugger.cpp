@@ -2192,7 +2192,20 @@ HRESULT Debugger::Startup(void)
 
             return S_OK;
         }
-        if (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_EnableDiagnostics_Debugger) == 0)
+#if defined(TARGET_WINDOWS_95)
+        bool isDebuggerDefault = false;
+        DWORD enableDebugger = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_EnableDiagnostics_Debugger, &isDebuggerDefault);
+        // Win9x has no NTDLL and cannot initialize the debugger controller.
+        // Keep explicit overrides and normal startup on actual NT hosts.
+        if (isDebuggerDefault && GetModuleHandleA("ntdll.dll") == NULL)
+        {
+            LOG((LF_CORDB, LL_INFO10, "Debugging disabled by default on Win9x.\n"));
+            return S_OK;
+        }
+#else // TARGET_WINDOWS_95
+        DWORD enableDebugger = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_EnableDiagnostics_Debugger);
+#endif // TARGET_WINDOWS_95
+        if (enableDebugger == 0)
         {
             LOG((LF_CORDB, LL_INFO10, "Debugging disabled via EnableDiagnostics_Debugger config.\n"));
 

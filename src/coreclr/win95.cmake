@@ -55,24 +55,34 @@ if(CLR_CMAKE_HOST_ARCH_I386)
     COMMAND "${CLR_CMAKE_LEGACY_WINDOWS_GCC}" ${_gcc_options}
       "-I${CLR_CMAKE_WIN95_SOFTFLOAT}/source/include" "${_pal}/Win95Xmm.c" -o "${CMAKE_CURRENT_BINARY_DIR}/Win95Xmm.obj"
     DEPENDS "${_pal}/Win95Xmm.c" "${_pal}/Win95LoadConfig.inc" "${_aot}/Win95Xmm.c" VERBATIM)
+  # Keep the custom freestanding link, but use the ordinary RC compiler and
+  # generated runtime version headers required by shared-framework packaging.
+  add_library(win95_xmm_version OBJECT "${_pal}/LegacyFacade.rc")
+  target_compile_definitions(win95_xmm_version PRIVATE FX_VER_INTERNALNAME_STR=win95_xmm.dll)
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/win95_xmm.dll" "${CMAKE_CURRENT_BINARY_DIR}/win95_xmm.lib"
     COMMAND "${CLR_CMAKE_LEGACY_WINDOWS_LINKER}" /DLL /ENTRY:Win95XmmDllEntry@12 /MACHINE:X86 /OSVERSION:4.0 /SUBSYSTEM:WINDOWS,4.0
       "/OUT:${CMAKE_CURRENT_BINARY_DIR}/win95_xmm.dll" "/IMPLIB:${CMAKE_CURRENT_BINARY_DIR}/win95_xmm.lib"
       "/DEF:${CMAKE_CURRENT_BINARY_DIR}/win95_xmm.def" "${CMAKE_CURRENT_BINARY_DIR}/Win95Xmm.obj"
       "${CMAKE_CURRENT_BINARY_DIR}/Win95Thread.obj" "${CMAKE_CURRENT_BINARY_DIR}/Win95Guard.obj" "${CLR_CMAKE_WIN95_SOFTFLOAT}/build/Win32-SSE2-MinGW/softfloat.a" kernel32.lib
+      $<TARGET_OBJECTS:win95_xmm_version>
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/Win95Xmm.obj" "${CMAKE_CURRENT_BINARY_DIR}/Win95Thread.obj" "${CMAKE_CURRENT_BINARY_DIR}/Win95Guard.obj"
+      win95_xmm_version $<TARGET_OBJECTS:win95_xmm_version>
     VERBATIM)
   add_custom_target(coreclr_win95_xmm DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/win95_xmm.dll" "${CMAKE_CURRENT_BINARY_DIR}/win95_xmm.lib")
   add_custom_target(coreclr_win95_startup DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/Win95Startup.obj" "${CMAKE_CURRENT_BINARY_DIR}/Win95DllStartup.obj")
 
   file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/win95_bcrypt.def" "EXPORTS\nBCryptGenRandom\n")
-  add_library(win95_bcrypt SHARED "${_pal}/Win95BCrypt.c" "${CMAKE_CURRENT_BINARY_DIR}/win95_bcrypt.def")
+  add_library(win95_bcrypt SHARED "${_pal}/Win95BCrypt.c" "${CMAKE_CURRENT_BINARY_DIR}/win95_bcrypt.def" "${_pal}/LegacyFacade.rc")
+  target_compile_definitions(win95_bcrypt PRIVATE FX_VER_INTERNALNAME_STR=win95_bcrypt.dll)
   target_link_libraries(win95_bcrypt PRIVATE advapi32.lib kernel32.lib)
   target_link_options(win95_bcrypt PRIVATE /NOENTRY /OSVERSION:4.0 /SUBSYSTEM:WINDOWS,4.0)
   file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/win95_ucrt.def"
     "EXPORTS\nmalloc=Win95Malloc\ncalloc=Win95Calloc\nrealloc=Win95Realloc\nfree=Win95Free\n_aligned_malloc=Win95AlignedMalloc\n_aligned_realloc=Win95AlignedRealloc\n_aligned_free=Win95AlignedFree\n")
-  add_library(win95_ucrt SHARED "${_pal}/Win95Ucrt.c" "${CMAKE_CURRENT_BINARY_DIR}/win95_ucrt.def")
+  add_library(win95_ucrt SHARED "${_pal}/Win95Ucrt.c" "${CMAKE_CURRENT_BINARY_DIR}/win95_ucrt.def" "${_pal}/LegacyFacade.rc")
+  target_compile_definitions(win95_ucrt PRIVATE FX_VER_INTERNALNAME_STR=win95_ucrt.dll)
   target_link_libraries(win95_ucrt PRIVATE ${STATIC_MT_CRT_LIB} ${STATIC_MT_VCRT_LIB} kernel32.lib advapi32.lib ole32.lib oleaut32.lib user32.lib)
+  install(TARGETS win95_bcrypt win95_ucrt DESTINATION . COMPONENT runtime)
+  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/win95_xmm.dll" DESTINATION . COMPONENT runtime)
 endif()
 
 function(target_legacy_windows target)

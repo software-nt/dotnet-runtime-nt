@@ -128,14 +128,21 @@ PEImageLayout* PEImageLayout::Load(PEImage* pOwner, HRESULT* loadFailure)
     STANDARD_VM_CONTRACT;
 
 #ifdef TARGET_WINDOWS
-#ifdef TARGET_WINDOWS_95
+#if defined(TARGET_WINDOWS_95) || defined(TARGET_WINDOWS_NT4) || defined(TARGET_WINDOWS_NT5)
     // Win9x's native loader does not understand managed images. In particular,
     // IL-only assemblies import mscoree.dll, which stock Win95 never provided.
     // Use the runtime's existing validated IL image mapper on Win9x instead.
     #pragma warning(push)
     #pragma warning(disable:4996)
-    bool useOsLoader = (GetVersion() & 0x80000000u) == 0;
+    DWORD version = GetVersion();
     #pragma warning(pop)
+    bool useOsLoader = (version & 0x80000000u) == 0;
+    if (useOsLoader && (version & 0xffu) < 6 && pOwner->GetPath().GetCount() >= MAX_PATH)
+    {
+        // Pre-Vista NT rejects long DLL paths even with a device prefix. The
+        // existing IL mapper validates these managed images without that loader.
+        useOsLoader = false;
+    }
 #else
     const bool useOsLoader = true;
 #endif

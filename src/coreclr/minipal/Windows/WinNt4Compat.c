@@ -23,8 +23,13 @@ THUNK(BOOL, CopyContext, 12, (CONTEXT *to, DWORD flags, CONTEXT *from))
     if (native != NULL) {
         return native(to, flags, from);
     }
-    *to = *from;
-    to->ContextFlags = flags;
+    // NT4's OS exception context omits the extended register area. Respect
+    // both buffers' advertised state so GC resume cannot overwrite its frame.
+    DWORD copied_flags = flags & to->ContextFlags & from->ContextFlags;
+    size_t size = (copied_flags & CONTEXT_EXTENDED_REGISTERS) == CONTEXT_EXTENDED_REGISTERS
+        ? sizeof(*to) : offsetof(CONTEXT, ExtendedRegisters);
+    memcpy(to, from, size);
+    to->ContextFlags = copied_flags;
     return TRUE;
 }
 
@@ -341,14 +346,37 @@ THUNK(HRESULT, WerRegisterRuntimeExceptionModule, 8, (const WCHAR *module, void 
 
 THUNK(ULONG, EventRegister, 16, (const GUID *provider, void *callback, void *context, ULONGLONG *handle))
 {
+    typedef ULONG (WINAPI *native_fn)(const GUID *, void *, void *, ULONGLONG *);
+    native_fn native = (native_fn)GetProcAddress(GetModuleHandleA("advapi32.dll"), "EventRegister");
+    if (native != NULL) {
+        return native(provider, callback, context, handle);
+    }
     if (handle != NULL) {
         *handle = 0;
     }
     return ERROR_NOT_SUPPORTED;
 }
-THUNK(ULONG, EventWrite, 20, (ULONGLONG handle, const void *descriptor, ULONG count, const void *data)) { return ERROR_NOT_SUPPORTED; }
+THUNK(ULONG, EventWrite, 20, (ULONGLONG handle, const void *descriptor, ULONG count, const void *data))
+{
+    typedef ULONG (WINAPI *native_fn)(ULONGLONG, const void *, ULONG, const void *);
+    native_fn native = (native_fn)GetProcAddress(GetModuleHandleA("advapi32.dll"), "EventWrite");
+    return native != NULL ? native(handle, descriptor, count, data) : ERROR_NOT_SUPPORTED;
+}
 THUNK(ULONG, EventWriteTransfer, 28, (ULONGLONG handle, const void *descriptor, const GUID *activity,
-    const GUID *related, ULONG count, const void *data)) { return ERROR_NOT_SUPPORTED; }
+    const GUID *related, ULONG count, const void *data))
+{
+    typedef ULONG (WINAPI *native_fn)(ULONGLONG, const void *, const GUID *, const GUID *, ULONG, const void *);
+    native_fn native = (native_fn)GetProcAddress(GetModuleHandleA("advapi32.dll"), "EventWriteTransfer");
+    return native != NULL ? native(handle, descriptor, activity, related, count, data) : ERROR_NOT_SUPPORTED;
+}
+// EventSetInformation is optional even on Windows 7. ETW registration and
+// ordinary writes still work when extended provider information is unsupported.
+THUNK(ULONG, EventSetInformation, 20, (ULONGLONG handle, ULONG info_class, void *data, ULONG size))
+{
+    typedef ULONG (WINAPI *native_fn)(ULONGLONG, ULONG, void *, ULONG);
+    native_fn native = (native_fn)GetProcAddress(GetModuleHandleA("advapi32.dll"), "EventSetInformation");
+    return native != NULL ? native(handle, info_class, data, size) : ERROR_NOT_SUPPORTED;
+}
 
 THUNK(DWORD, GetFileVersionInfoSizeExW, 12, (DWORD flags, const WCHAR *path, DWORD *handle))
 {
@@ -552,6 +580,19 @@ __attribute__((naked)) THUNK(void, RtlCaptureContext, 4, (CONTEXT *context))
         ".att_syntax prefix\n");
 }
 
+// NT4's exception dispatch restores the legacy FP area but not XMM state.
+// Use an aligned scratch area because CONTEXT.ExtendedRegisters is unaligned.
+__attribute__((naked)) void __stdcall CoreCLRLegacyRestoreXmmState(CONTEXT *context)
+{
+    __asm__ volatile(
+        ".intel_syntax noprefix\n"
+        "push ebx\n push esi\n push edi\n mov eax, [esp+16]\n"
+        "mov ebx, esp\n sub esp, 528\n and esp, -16\n"
+        "lea esi, [eax+204]\n mov edi, esp\n mov ecx, 128\n cld\n rep movsd\n"
+        "fxrstor [esp]\n mov esp, ebx\n pop edi\n pop esi\n pop ebx\n ret 4\n"
+        ".att_syntax prefix\n");
+}
+
 typedef BOOLEAN (NTAPI *prefix_unicode_fn)(const UNICODE_STRING *, const UNICODE_STRING *, BOOLEAN);
 
 static DWORD write_dos_file_path(const UNICODE_STRING *name, wchar_t *path, DWORD capacity, prefix_unicode_fn prefix)
@@ -672,12 +713,17 @@ FARPROC WINAPI CoreCLRLegacyGetProcAddress(HMODULE module, const char *name)
         LEGACY_ENTRY(WriteFile)
         // NT4 also needs its trailing-slash normalization on the existing API.
         LEGACY_ENTRY(GetFullPathNameW)
-        // These existing exports accept fewer flags or info classes on old NT.
-        if (GetProcAddress(kernel, "FlsAlloc") == NULL) {
-            LEGACY_ENTRY(FindFirstFileExW)
-            LEGACY_ENTRY(LoadLibraryExW)
+        // FLS can be present before basic find information (XP x64).
+        // The wrapper retains the native result where the request is supported.
+        LEGACY_ENTRY(FindFirstFileExW)
+        // FLS is present on XP x64, before the DLL-search flags. The loader
+        // wrapper checks that capability and preserves native loads on newer NT.
+        if (strcmp(name, "LoadLibraryExW") == 0) {
+            SetLastError(error);
+            return (FARPROC)restricted_load_library_ex_w;
         }
         if (result == NULL) {
+            LEGACY_ENTRY(GetLongPathNameW)
             LEGACY_ENTRY(QueryUnbiasedInterruptTime)
             LEGACY_ENTRY(GetCurrentProcessorNumberEx)
             LEGACY_ENTRY(GetMaximumProcessorGroupCount)
@@ -723,6 +769,8 @@ FARPROC WINAPI CoreCLRLegacyGetProcAddress(HMODULE module, const char *name)
     } else if (result == NULL && module == GetModuleHandleW(L"ntdll.dll")) {
         // NT4's version query is GetVersionExW, not RtlGetVersion.
         LEGACY_ENTRY(RtlGetVersion)
+    } else if (result == NULL && module != NULL && module == GetModuleHandleW(L"advapi32.dll")) {
+        LEGACY_ENTRY(EventSetInformation)
     } else if (result == NULL && module == GetModuleHandleW(L"ole32.dll")) {
         LEGACY_ENTRY(CoGetApartmentType)
     }
@@ -750,7 +798,10 @@ HMODULE WINAPI CoreCLRLegacyLoadLibrary(const WCHAR *name)
     } else {
         return NULL;
     }
-    if (legacy_kernel_proc("AddDllDirectory") != NULL) {
+    // The Windows 7 DLL-search update does not install the UCRT. Normal
+    // loading has already failed; allow the allocation-only facade separately
+    // from the existing policy for the CNG facade.
+    if (legacy_kernel_proc("AddDllDirectory") != NULL && lstrcmpiW(name, L"ucrtbase.dll") != 0) {
         return NULL;
     }
     MEMORY_BASIC_INFORMATION info;

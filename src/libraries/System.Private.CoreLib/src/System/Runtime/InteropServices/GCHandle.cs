@@ -32,7 +32,13 @@ namespace System.Runtime.InteropServices
 
         [FeatureSwitchDefinition("System.Runtime.InteropServices.UseExplicitGCHandleChecks")]
         private static bool UseExplicitGCHandleChecks { get; } =
+#if CORECLR
+            // Monitor's inflated locks use GC handles. Even this initializer must
+            // avoid AppContext's monitor locks while bootstrapping handle access.
+            GetUseExplicitGCHandleChecks();
+#else
             AppContextConfigHelper.GetBooleanConfig("System.Runtime.InteropServices.UseExplicitGCHandleChecks", defaultValue: false);
+#endif
 
         // Allocate a handle storing the object and the type.
         private GCHandle(object? value, GCHandleType type)
@@ -207,7 +213,7 @@ namespace System.Runtime.InteropServices
             // Invalid handle is unsupported and will cause AV as expected.
             if (UseExplicitGCHandleChecks)
             {
-                // Win9x does not report the fault address needed to classify a null read.
+                // Win9x needs the explicit zero check; it is also safe on NT.
                 if (handle == 0)
                 {
                     throw new NullReferenceException();

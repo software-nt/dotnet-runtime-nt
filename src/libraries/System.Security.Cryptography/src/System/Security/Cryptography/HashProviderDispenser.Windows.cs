@@ -17,8 +17,22 @@ namespace System.Security.Cryptography
     //
     internal static partial class HashProviderDispenser
     {
+        // Compiler checksums and public-key tokens need SHA on pre-Vista Windows,
+        // and Windows 7 CNG lacks the reusable hash handles used by the native provider.
+        // This opt-in for public data streams through the existing managed browser hash implementations.
+        internal static bool UseLegacyManagedHashing(string hashAlgorithmId) =>
+            (AppContext.TryGetSwitch("System.Security.Cryptography.UseLegacyManagedHashing", out bool enabled) ? enabled :
+             (AppContext.TryGetSwitch("System.Runtime.UseLegacyWindowsCompatibility", out bool compatible) && compatible &&
+              !OperatingSystem.IsWindowsVersionAtLeast(6, 2))) &&
+            hashAlgorithmId is HashAlgorithmNames.SHA1 or HashAlgorithmNames.SHA256 or HashAlgorithmNames.SHA384 or HashAlgorithmNames.SHA512;
+
         public static HashProvider CreateHashProvider(string hashAlgorithmId)
         {
+            if (UseLegacyManagedHashing(hashAlgorithmId))
+            {
+                return SHAManagedHashProvider.CreateIncremental(hashAlgorithmId);
+            }
+
             return new HashProviderCng(hashAlgorithmId, null);
         }
 
@@ -151,6 +165,13 @@ namespace System.Security.Cryptography
 
             public static int HashData(string hashAlgorithmId, ReadOnlySpan<byte> source, Span<byte> destination)
             {
+                if (UseLegacyManagedHashing(hashAlgorithmId))
+                {
+                    using HashProvider provider = CreateHashProvider(hashAlgorithmId);
+                    provider.AppendHashData(source);
+                    return provider.FinalizeHashAndReset(destination);
+                }
+
                 int hashSize; // in bytes
 
                 // Use a pseudo-handle if available.

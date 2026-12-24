@@ -19,6 +19,7 @@ extern "C"
     FCDECL0(int, Marshal_GetLastPInvokeError);
     FCDECL1(void, Marshal_SetLastPInvokeError, int error);
 
+    FCDECL0(FC_BOOL_RET, GCHandle_GetUseExplicitGCHandleChecks);
     FCDECL2(LPVOID, GCHandle_TryAlloc, Object *obj, int type);
     FCDECL1(FC_BOOL_RET, GCHandle_TryFree, OBJECTHANDLE handle);
     FCDECL1(LPVOID, GCHandle_GetTargetWithDebugValidation, OBJECTHANDLE handle);

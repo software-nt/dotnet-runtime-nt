@@ -3,6 +3,7 @@ project(corehost)
 
 include(../../../eng/native/configurepaths.cmake)
 include(${CLR_ENG_NATIVE_DIR}/configurecompiler.cmake)
+include(legacywindows.cmake)
 
 set(COREHOST_ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 
@@ -142,4 +143,13 @@ if(CLR_CMAKE_HOST_WIN32)
     if(CLR_CMAKE_BUILD_HOST_PRODUCT)
         add_subdirectory(comhost)
     endif()
+endif()
+
+# Only these native host products opt into the selected legacy Windows profile.
+if(CLR_CMAKE_LEGACY_WINDOWS_HOST STREQUAL "win_95" OR CLR_CMAKE_LEGACY_WINDOWS_HOST STREQUAL "win_nt4" OR CLR_CMAKE_LEGACY_WINDOWS_HOST STREQUAL "win_nt5" OR CLR_CMAKE_LEGACY_WINDOWS_HOST STREQUAL "win_nt6")
+  foreach(_legacy_host dotnet hostfxr hostpolicy dotnet-fxr dotnet-runtime apphost)
+    if(TARGET ${_legacy_host})
+      target_legacy_windows_host(${_legacy_host})
+    endif()
+  endforeach()
 endif()

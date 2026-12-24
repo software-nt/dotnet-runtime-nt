@@ -35,6 +35,7 @@
 #include "typestring.h"
 #include "appdomain.inl"
 #include "stubhelpers.h"
+#include "configuration.h"
 
 #ifdef FEATURE_COMINTEROP
 #include "comcallablewrapper.h"
@@ -330,6 +331,22 @@ extern "C" OBJECTHANDLE QCALLTYPE GCHandle_AllocWithGCTransition(QCall::ObjectHa
 
     return hnd;
 }
+
+FCIMPL0(FC_BOOL_RET, GCHandle_GetUseExplicitGCHandleChecks)
+{
+    FCALL_CONTRACT;
+
+    // AppContext uses Monitor, whose inflated locks access GC handles. Read the
+    // immutable host configuration directly to avoid bootstrap recursion/deadlocks.
+    bool defaultValue = false;
+#ifdef TARGET_WINDOWS
+    // Win9x cannot rely on a null-page fault to validate a generic handle. The
+    // explicit check preserves the same behavior when this build runs on NT.
+    defaultValue = Configuration::GetKnobBooleanValue(W("System.Runtime.UseLegacyWindowsCompatibility"), false);
+#endif // TARGET_WINDOWS
+    FC_RETURN_BOOL(Configuration::GetKnobBooleanValue(W("System.Runtime.InteropServices.UseExplicitGCHandleChecks"), defaultValue));
+}
+FCIMPLEND
 
 FCIMPL2(LPVOID, GCHandle_TryAlloc, Object *obj, int type)
 {

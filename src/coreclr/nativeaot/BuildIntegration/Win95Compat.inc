@@ -5,9 +5,35 @@
 
 THUNK(BOOL, GetFileAttributesExA, 12, (const char *name, GET_FILEEX_INFO_LEVELS level, void *output))
 {
-    if (level != GetFileExInfoStandard || output == NULL) {
+    typedef BOOL (WINAPI *native_fn)(const char *, GET_FILEEX_INFO_LEVELS, void *);
+    native_fn native = (native_fn)kernel_proc("GetFileAttributesExA");
+    if (native != NULL) {
+        return native(name, level, output);
+    }
+    if (level != GetFileExInfoStandard || output == NULL || name == NULL) {
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
+    }
+
+    // FindFirstFileA rejects trailing separators. Keep their directory-only
+    // meaning rather than accepting a regular file after removing the suffix.
+    size_t length = strlen(name);
+    BOOL directory_only = length != 0 && (name[length - 1] == '\\' || name[length - 1] == '/');
+    char normalized[MAX_PATH];
+    if (directory_only) {
+        DWORD count = GetFullPathNameA(name, sizeof(normalized), normalized, NULL);
+        if (count == 0) {
+            return FALSE;
+        }
+        if (count >= sizeof(normalized)) {
+            SetLastError(ERROR_FILENAME_EXCED_RANGE);
+            return FALSE;
+        }
+        while (count > 3 && (normalized[count - 1] == '\\' || normalized[count - 1] == '/')) {
+            --count;
+        }
+        normalized[count] = '\0';
+        name = normalized;
     }
 
     /* FindFirstFileA rejects a drive root on Windows 95. FAT roots have
@@ -30,6 +56,10 @@ THUNK(BOOL, GetFileAttributesExA, 12, (const char *name, GET_FILEEX_INFO_LEVELS 
         return FALSE;
     }
     FindClose(file);
+    if (directory_only && (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        SetLastError(ERROR_PATH_NOT_FOUND);
+        return FALSE;
+    }
 
     WIN32_FILE_ATTRIBUTE_DATA *attributes = output;
     attributes->dwFileAttributes = data.dwFileAttributes;

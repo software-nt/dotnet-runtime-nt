@@ -145,17 +145,25 @@ namespace System.Threading
         /// </summary>
         internal sealed class WaitThread
         {
+            // Win9x rejects multiple handles for the same kernel object, even
+            // when DuplicateHandle gave them different values. One user wait
+            // per thread avoids that restriction without comparing object IDs.
+            private static readonly int s_maxUserWaits =
+                OperatingSystem.IsWindows() && Environment.OSVersion.Platform == PlatformID.Win32Windows
+                    ? 1
+                    : WaitHandle.MaxWaitHandles - 1;
+
             /// <summary>
             /// The wait handles registered on this wait thread.
             /// </summary>
-            private readonly RegisteredWaitHandle[] _registeredWaits = new RegisteredWaitHandle[WaitHandle.MaxWaitHandles - 1];
+            private readonly RegisteredWaitHandle[] _registeredWaits = new RegisteredWaitHandle[s_maxUserWaits];
             /// <summary>
             /// The raw wait handles to wait on.
             /// </summary>
             /// <remarks>
             /// The zeroth element of this array is always <see cref="_changeHandlesEvent"/>.
             /// </remarks>
-            private readonly SafeWaitHandle[] _waitHandles = new SafeWaitHandle[WaitHandle.MaxWaitHandles];
+            private readonly SafeWaitHandle[] _waitHandles = new SafeWaitHandle[s_maxUserWaits + 1];
             /// <summary>
             /// The number of user-registered waits on this wait thread.
             /// </summary>
@@ -164,7 +172,7 @@ namespace System.Threading
             /// <summary>
             /// A list of removals of wait handles that are waiting for the wait thread to process.
             /// </summary>
-            private readonly RegisteredWaitHandle?[] _pendingRemoves = new RegisteredWaitHandle[WaitHandle.MaxWaitHandles - 1];
+            private readonly RegisteredWaitHandle?[] _pendingRemoves = new RegisteredWaitHandle[s_maxUserWaits];
             /// <summary>
             /// The number of pending removals.
             /// </summary>
@@ -395,7 +403,7 @@ namespace System.Threading
             public bool RegisterWaitHandle(RegisteredWaitHandle handle)
             {
                 ThreadPoolInstance._waitThreadLock.VerifyIsLocked();
-                if (_numUserWaits == WaitHandle.MaxWaitHandles - 1)
+                if (_numUserWaits == s_maxUserWaits)
                 {
                     return false;
                 }
